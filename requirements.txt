@@ -1,0 +1,7 @@
+# Versions this program was developed and tested with (Python 3.12, 64-bit, Windows 11).
+numpy==2.5.5
+scipy==1.18.1
+h5py==3.16.0
+PySide6==6.12.1
+pyqtgraph==0.14.0
+pytest==9.2.0

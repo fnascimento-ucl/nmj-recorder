@@ -1,0 +1,22 @@
+[project]
+name = "nmjrec"
+version = "0.1.0"
+description = "Acquisition and analysis of MEPPs and EPPs at the neuromuscular junction (CED 1401)"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "h5py>=3.10",
+    "PySide6>=6.6",
+    "pyqtgraph>=0.13.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["nmjrec*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

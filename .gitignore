@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# per-rig, per-user state
+rig_config.json
+ui_state.json
+nmjrec_error.log
+ced_check_*.txt
