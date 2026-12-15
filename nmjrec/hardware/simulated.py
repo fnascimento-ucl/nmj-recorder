@@ -5,6 +5,10 @@ spontaneous MEPPs (Poisson), and nerve-evoked EPPs whenever the stimulus DAC
 shows a rising TTL edge. EPPs are built from Poisson-distributed quanta, summed
 non-linearly (the inverse of the McLachlan & Martin correction) and depress
 during trains, so the analysis can be checked against known ground truth.
+
+Injected current (from the current-command DAC, or from ``manual_pulse``, which
+stands for the amplifier's own step command) drops across the electrode at once
+and charges the fibre with its time constant, and appears on the Im channel.
 """
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
+from scipy.signal import lfilter
 
 from ..config import RigConfig
 from ..waveforms import biexp_kernel
@@ -39,6 +44,11 @@ class NMJParams:
     reversal_mv: float = 0.0
     nls_factor: float = 0.8
     standard_rmp_mv: float = -75.0
+    electrode_mohm: float = 15.0  # sharp electrode
+    input_mohm: float = 0.6  # fibre input resistance
+    tau_m_ms: float = 2.0  # fibre membrane time constant
+    bridge_balance: float = 0.0  # fraction of the electrode's voltage drop removed by the amplifier (0-1)
+    im_noise_na: float = 0.01
 
 
 class NMJModel:
@@ -122,6 +132,9 @@ class SimulatedDevice(AcquisitionDevice):
         self.signal_map: dict[int, tuple[str, float]] = {0: ("vm", 0.010), 1: ("im", 0.100)}
         self.loopback: dict[int, int] = {}  # adc input -> dac output wired to it
         self.stim_dac = 0
+        self.current_dac: tuple[int, float] | None = None  # (DAC, nA per volt) wired to the current command
+        self.manual_pulse: tuple[float, float, float] | None = None  # (nA, period s, width s) from the amplifier
+        self._membrane = np.zeros(1)  # state of the fibre's RC between chunks
         self.virtual_gap_s = 2.0  # model time between sweeps when not real-time
         self.chunk_frames = 0  # frames per read when not real-time (0 = 0.1 s)
         self.model: NMJModel | None = None
@@ -136,9 +149,10 @@ class SimulatedDevice(AcquisitionDevice):
     # ---- configuration -------------------------------------------------
     def apply_rig(self, rig: RigConfig) -> None:
         self.signal_map = {c.adc: (c.role, c.volts_per_unit) for c in rig.channels}
-        ttl = [o for o in rig.outputs if o.enabled and o.kind == "ttl"]
-        if ttl:
-            self.stim_dac = ttl[0].dac
+        nerve, cur = rig.nerve_output(), rig.current_output()
+        if nerve is not None:
+            self.stim_dac = nerve.dac
+        self.current_dac = (cur.dac, cur.units_per_volt) if cur else None
 
     def open(self) -> None:
         self._open = True
@@ -171,9 +185,28 @@ class SimulatedDevice(AcquisitionDevice):
         edges = np.flatnonzero(high[1:] & ~high[:-1]) + 1
         return np.concatenate(([0], edges)) if high[0] else edges
 
+    def _current(self, n: int, dac_seg: np.ndarray | None, dac_channels: Sequence[int],
+                 start: int | None) -> np.ndarray:
+        """Injected current (nA) for the next ``n`` samples; ``start`` is their index in a gap-free run."""
+        i_na = np.zeros(n)
+        if self.current_dac is not None and dac_seg is not None and self.current_dac[0] in dac_channels:
+            dac, na_per_volt = self.current_dac
+            i_na += dac_seg[:, list(dac_channels).index(dac)].astype(float) * na_per_volt
+        if self.manual_pulse is not None and start is not None:
+            amp, period, width = self.manual_pulse
+            phase = (np.arange(start, start + n) / self._fs) % period
+            i_na[(phase >= 0.25 * period) & (phase < 0.25 * period + width)] += amp
+        return i_na
+
     def _synthesize(self, n: int, stim_idx: Sequence[int], dac_seg: np.ndarray | None,
-                    dac_channels: Sequence[int]) -> np.ndarray:
+                    dac_channels: Sequence[int], start: int | None = None) -> np.ndarray:
+        p = self.params
         vm = self.model.generate(n, stim_idx)
+        i_na = self._current(n, dac_seg, dac_channels, start)
+        if i_na.any() or self._membrane.any():
+            alpha = 1.0 - math.exp(-1.0 / (p.tau_m_ms * 1e-3 * self._fs))
+            fibre, self._membrane = lfilter([alpha], [1.0, alpha - 1.0], i_na * p.input_mohm, zi=self._membrane)
+            vm = vm + fibre + i_na * p.electrode_mohm * (1.0 - p.bridge_balance)
         out = np.empty((n, len(self._adc)), dtype=np.int16)
         full = self.info.adc_range_v
         for col, adc in enumerate(self._adc):
@@ -183,7 +216,7 @@ class SimulatedDevice(AcquisitionDevice):
             elif role == "vm":
                 volts = vm * vpu
             elif role == "im":
-                volts = self.rng.normal(0.0, 0.01, n) * vpu
+                volts = (i_na + self.rng.normal(0.0, p.im_noise_na, n)) * vpu
             else:
                 volts = self.rng.normal(0.0, 0.001, n)
             out[:, col] = np.clip(np.round(volts / full * 32768.0), -32768, 32767)
@@ -197,6 +230,7 @@ class SimulatedDevice(AcquisitionDevice):
         self._stim_edges = self._edges(dac_channels, dac_wave)
         self._period = len(dac_wave) if dac_wave is not None else 0
         self._delivered = 0
+        self._membrane = np.zeros(1)
         self._t0 = time.perf_counter()
         self.overruns = 0
         self._mode = "continuous"
@@ -222,7 +256,7 @@ class SimulatedDevice(AcquisitionDevice):
                     if a <= idx < b:
                         stim_idx.append(idx - a)
             dac_seg = self._dac_wave[(np.arange(a, b) - 1) % self._period]  # one-sample DAC latency
-        data = self._synthesize(n, stim_idx, dac_seg, self._dac_channels)
+        data = self._synthesize(n, stim_idx, dac_seg, self._dac_channels, start=a)
         self._delivered = b
         return data
 
@@ -249,7 +283,8 @@ class SimulatedDevice(AcquisitionDevice):
         dac_seg = None
         if wave is not None:
             dac_seg = np.vstack([np.zeros((1, wave.shape[1]), dtype=wave.dtype), wave[:-1]])
-        self._sweep = self._synthesize(n, self._edges(dac_channels, wave), dac_seg, dac_channels)
+        self._membrane = np.zeros(1)
+        self._sweep = self._synthesize(n, self._edges(dac_channels, wave), dac_seg, dac_channels, start=0)
         wait = (n / self._fs + (0.3 if external else 0.0)) if self.realtime else 0.0
         self._ready_at = now + wait
         self._armed = None

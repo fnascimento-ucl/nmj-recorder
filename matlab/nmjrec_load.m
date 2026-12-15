@@ -10,14 +10,15 @@ function rec = nmjrec_load(file)
 %                      episodic:   [samples x channels x sweeps]
 %   rec.channels       struct array: name, units, role, adc, scale, offset, time_offset_s
 %   rec.sweep_start_s  start of each sweep, s from the start of the recording (episodic)
-%   rec.stim_s         stimulus onsets, s, corrected for the measured DAC-to-ADC delay:
+%   rec.stim_s         nerve stimulus onsets, s, corrected for the measured DAC-to-ADC delay:
 %                      within the sweep (episodic) or every onset in the file (continuous)
+%   rec.pulse_s        onsets of the current test pulses (resistance test), same convention
 %   rec.dac_wave       command waveform, V [samples x outputs] (empty if there was no stimulus)
 %   rec.protocol, rec.meta, rec.rig, rec.device    settings stored with the recording
 %   rec.notes          table with time_s and text
 %   rec.analysis       results saved from the review window, one table per analysis
-%                      (rec.analysis.mepp, rec.analysis.epp) and their summaries
-%                      (rec.analysis.mepp_summary, ...)
+%                      (rec.analysis.mepp, rec.analysis.epp, rec.analysis.resistance) and their
+%                      summaries (rec.analysis.mepp_summary, ...)
 %
 %   Channels are sampled one after another; channel k is rec.channels(k).time_offset_s
 %   later than rec.t. Example:
@@ -77,20 +78,35 @@ function rec = nmjrec_load(file)
         rec.sweep_start_s = rd(file, '/sweep_start_s');
     end
 
-    rec.stim_s = [];
+    % Pulse times are stored per output. An analogue output in nA is the amplifier's current
+    % command (resistance test pulses); any other output triggers the nerve stimulator.
+    rec.stim_s = zeros(0, 1);
+    rec.pulse_s = zeros(0, 1);
     rec.dac_wave = [];
     stim = group(info, '/stim');
-    if ~isempty(stim) && any(strcmp({stim.Datasets.Name}, 'times_s_0'))
-        t = rd(file, '/stim/times_s_0') + double(att('/stim', 'latency_s'));
+    if ~isempty(stim) && ~isempty(stim.Datasets)
+        outputs = cellstr(string(decode(att('/stim', 'outputs'))));
+        current = current_outputs(rec.rig);
         names = {stim.Attributes.Name};
-        if ~episodic && any(strcmp(names, 'period_s'))
-            period = double(att('/stim', 'period_s'));
-            dur = size(data, 1) / rec.fs;
-            k = 0:ceil(dur / period) - 1;
-            t = reshape(t(:) + k * period, [], 1);
-            t = t(t < dur);
+        for i = 1:numel(outputs)
+            dset = sprintf('times_s_%d', i - 1);
+            if ~any(strcmp({stim.Datasets.Name}, dset))
+                continue
+            end
+            t = rd(file, ['/stim/' dset]) + double(att('/stim', 'latency_s'));
+            if ~episodic && any(strcmp(names, 'period_s'))
+                period = double(att('/stim', 'period_s'));
+                dur = size(data, 1) / rec.fs;
+                k = 0:ceil(dur / period) - 1;
+                t = reshape(t(:) + k * period, [], 1);
+                t = t(t < dur);
+            end
+            if any(strcmp(current, outputs{i}))
+                rec.pulse_s = sort([rec.pulse_s; t(:)]);
+            elseif isempty(rec.stim_s)
+                rec.stim_s = sort(t(:));
+            end
         end
-        rec.stim_s = sort(t(:));
     end
     if has(info, 'dac_wave')
         rec.dac_wave = double(h5read(file, '/dac_wave')).';
@@ -131,6 +147,24 @@ function rec = nmjrec_load(file)
     end
 end
 
+
+function names = current_outputs(rig)
+    % Names of the outputs that drive the amplifier's current command.
+    names = {};
+    if ~isfield(rig, 'outputs') || isempty(rig.outputs)
+        return
+    end
+    outs = rig.outputs;
+    if ~iscell(outs)
+        outs = num2cell(outs);
+    end
+    for k = 1:numel(outs)
+        o = outs{k};
+        if isfield(o, 'kind') && isfield(o, 'units') && strcmp(o.kind, 'analog') && strcmpi(strtrim(o.units), 'nA')
+            names{end + 1} = o.name; %#ok<AGROW>
+        end
+    end
+end
 
 function s = txt(v)
     % HDF5 strings arrive as char, string or a one-element cell depending on how they were stored.

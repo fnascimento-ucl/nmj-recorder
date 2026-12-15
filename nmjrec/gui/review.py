@@ -7,12 +7,13 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtWidgets
 
-from ..analysis import (EPPTable, average_event, correct_nls, detect_events, measure_epps, normalize_amplitude,
+from ..analysis import (EPPTable, Steps, average_event, correct_nls, detect_events, exclusion_windows, measure_epps,
+                        measure_steps, normalize_amplitude, summarize_steps,
                         quantal_content_direct, quantal_content_failures, summarize_events)
 from ..config import RigConfig
 from ..storage import Recording
 from . import theme
-from .common import detection_params, epp_params, fmt, write_csv
+from .common import detection_params, epp_params, fmt, resistance_lines, step_params, to_mv_na, write_csv
 from .theme import dspin
 
 MAX_TABLE_ROWS = 3000
@@ -157,6 +158,8 @@ class ReviewWindow(QtWidgets.QMainWindow):
                     self.p_trace.plot(t_ms, s, pen=pg.mkPen(pal["faint"], width=1))
                 self.p_trace.plot(t_ms, self.sweeps.mean(axis=0), pen=pg.mkPen(pal["text"], width=1.5), antialias=True)
             self._x_scale = 1e3
+        self._load_resistance()
+        lines += [x for x in resistance_lines(self.r_summary) if x]
         if len(self.stim) <= 300:
             pen = pg.mkPen(pal["text2"], width=1, style=QtCore.Qt.PenStyle.DashLine)
             for t in self.stim:
@@ -174,6 +177,29 @@ class ReviewWindow(QtWidgets.QMainWindow):
         saved = rec.load_table(self.kind)
         if saved and self.kind == "epp" and "mepp_amp" in saved[1]:
             self.sp_mepp.setValue(float(saved[1]["mepp_amp"]))
+
+    def _load_resistance(self) -> None:
+        """Resistance at every current step in the recording (none if no current channel was recorded)."""
+        rec = self.rec
+        self.steps, self.r_columns, self.r_summary = Steps(), {}, {"n": 0}
+        im_i = next((i for i, c in enumerate(rec.channels) if c["role"] == "im"), None)
+        units = to_mv_na(self.vm_units, rec.channels[im_i]["units"]) if im_i is not None else None
+        if units is None:
+            return
+        kv, ki = units
+        prm = step_params(self.rig)
+        evoked = [(t - 0.001, t + 0.05) for t in self.stim]  # a step during an EPP is not used
+        if rec.mode == "continuous":
+            self.steps = measure_steps(self.vm * kv, rec.read(im_i) * ki, self.fs, prm).clear_of(evoked, prm)
+            self.r_columns = self.steps.columns()
+        else:
+            parts = [measure_steps(v * kv, i * ki, self.fs, prm).clear_of(evoked, prm)
+                     for v, i in zip(self.sweeps, rec.read_sweeps(im_i))]
+            self.steps = Steps(*(np.concatenate([getattr(p, k) for p in parts])
+                                 for k in ("time_s", "di_na", "dv_mv", "r_mohm", "edges_s", "edges_na")))
+            sweep = np.concatenate([np.full(len(p), k) for k, p in enumerate(parts)])
+            self.r_columns = {"sweep": sweep, **self.steps.columns()}
+        self.r_summary = summarize_steps(self.steps)
 
     def _on_mouse(self, event) -> None:
         pos = event[0]
@@ -217,6 +243,8 @@ class ReviewWindow(QtWidgets.QMainWindow):
         prm.rise_ms, prm.decay_ms = self.sp_rise.value(), self.sp_decay.value()
         prm.min_amp, prm.max_amp = self.sp_min.value(), self.sp_max.value()
         exclude = [(t - 0.001, t + 0.05) for t in self.stim]
+        # not while current is being stepped or pulsed either (see exclusion_windows)
+        exclude += exclusion_windows(self.steps.edges_s, self.steps.edges_na, after_s=(a.r_settle_ms + 2.0) * 1e-3)
         ev = detect_events(self.vm, self.fs, prm, exclude)
         s = summarize_events(ev, a.standard_rmp_mv, a.reversal_mv)
         norm = normalize_amplitude(ev.amplitude, ev.baseline, a.standard_rmp_mv, a.reversal_mv) if len(ev) else ev.amplitude
@@ -228,7 +256,7 @@ class ReviewWindow(QtWidgets.QMainWindow):
         theme.style_plot(self.p_b, self.pal, left="Mean MEPP (mV)", bottom="Time from onset (ms)")
         theme.integer_x(self.p_b, False, "left")
         if len(ev):
-            t, mean, used = average_event(self.vm, self.fs, ev.onset_s)
+            t, mean, used = average_event(self.vm, self.fs, ev.onset_s, exclude=exclude)
             self.p_b.plot(t, mean, pen=pg.mkPen(theme.series_color(self.pal, 0), width=2), antialias=True)
         text = [f"MEPPs: {s['n']} in {s['analysed_s']:.1f} s searched"]
         if s["n"]:
@@ -252,7 +280,14 @@ class ReviewWindow(QtWidgets.QMainWindow):
             text += ["", f"EPPs in this recording: {int(ok.sum())}",
                      f"Amplitude: {qc['epp_raw_mean']:.2f} mV; corrected and normalised {qc['epp_corrected_mean']:.2f} mV",
                      f"Quantal content (direct): {fmt(qc['quantal_content'], 1)}"]
+        self._add_resistance(text)
         self.summary_box.setPlainText("\n".join(text))
+
+    def _add_resistance(self, text: list[str]) -> None:
+        """Resistance of the recording into the results, when current steps were made."""
+        if self.r_summary.get("n"):
+            self.summary.update(r_median_mohm=self.r_summary["r_median_mohm"], r_steps=self.r_summary["n"])
+            text += resistance_lines(self.r_summary)
 
     def _analyse_epps(self) -> None:
         a = self.rig.analysis
@@ -307,6 +342,7 @@ class ReviewWindow(QtWidgets.QMainWindow):
                 text.append(f"Failures: {fails} of {len(first)}; quantal content (failures): {fmt(m_f, 2)}")
         else:
             text += ["", "Set the MEPP amplitude to obtain the quantal content."]
+        self._add_resistance(text)
         self.summary_box.setPlainText("\n".join(text))
 
         keep = tab.sweep == (len(self.sweeps) - 1)
@@ -386,6 +422,8 @@ class ReviewWindow(QtWidgets.QMainWindow):
         try:
             with Recording(path, writable=True) as rec:
                 rec.save_table(self.kind, self.columns, attrs)
+                if self.r_summary.get("n"):
+                    rec.save_table("resistance", self.r_columns, self.r_summary)
         except OSError as exc:
             QtWidgets.QMessageBox.warning(self, "Save results", f"Could not write to the recording: {exc}")
         finally:

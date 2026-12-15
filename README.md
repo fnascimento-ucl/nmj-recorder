@@ -17,7 +17,7 @@ It does three things:
 
 | Part | State |
 | --- | --- |
-| Recording engine, file format, analysis, user interface | Tested end to end against a built-in simulated endplate (22 automated tests) |
+| Recording engine, file format, analysis, user interface | Tested end to end against a built-in simulated endplate (32 automated tests) |
 | CED 1401 back-end | Written from CED's programmer reference and tested against an emulated 1401 only (11 tests). **It has not yet talked to a real 1401.** |
 | DAC-to-ADC delay of your 1401 | Unknown until measured with the loop-back test below |
 
@@ -51,6 +51,7 @@ files. The USB driver for the 1401 is already installed here.
 | Axoclamp-2B **10 Vm** output | 1401 **ADC 0** | Membrane potential, 10 mV per mV |
 | Axoclamp-2B **Im** output | 1401 **ADC 1** | Current, 100 mV per nA with the ×0.1 headstage |
 | 1401 **DAC 0** | Digitimer **trigger input** | A 5 V, 0.5 ms pulse per stimulus. Intensity and pulse width stay on the stimulator |
+| 1401 **DAC 1** (optional) | Axoclamp-2B **EXT. ME1 COMMAND** (rear panel) | Current test pulse for the resistance read-out: 1 nA per volt with the ×0.1 headstage. See *Checking resistance* |
 
 Any other inputs and outputs can be used; set them in **Rig settings**. To record more signals
 (for example Aurora force and length) add channels there with the role `aux`.
@@ -102,7 +103,8 @@ inputs respond to a falling edge by default; **Rig settings > CED 1401** switche
 
 1. Fill in preparation, muscle and fibre number. They become the file name, e.g.
    `Documents\NMJ_Data\2026-12-15\m12_f03_MEPP_001.h5`. Files are numbered and never overwritten.
-2. **Monitor** while impaling. Resting potential and noise are shown continuously.
+2. **Monitor** while impaling. Resting potential and noise are shown continuously, and the
+   resistance whenever current is stepped (see *Checking resistance*).
 3. **Record** for a minute or two of MEPPs. Markers show each detected MEPP; frequency, mean
    amplitude and the amplitude at −75 mV update as you go. *Stimulate the nerve while recording*
    adds stimuli at a steady rate to the same gap-free file if you want both in one record.
@@ -118,6 +120,54 @@ inputs respond to a falling edge by default; **Rig settings > CED 1401** switche
 On-line numbers are for steering the experiment. The numbers to report are the ones from
 Review, where you can see every detected event and change the settings.
 
+## Checking resistance
+
+The **Resistance** read-out is the change in potential divided by the change in current at
+every current step, taken from the two recorded channels (10 Vm and Im). It therefore shows
+the resistance however the current is injected, and updates with every step:
+
+- **Current from the amplifier.** Nothing to set up. Any step counts: the STEP COMMAND
+  switched on and off (or gated by a pulse on STEP ACTIVATE), or the DC current command
+  switched in and out. Turning a knob slowly is not a step and gives no reading.
+- **A test pulse from this program**, for a reading that refreshes by itself. Connect a spare
+  DAC (DAC 1 by default) to EXT. ME1 COMMAND, switch on the *Current command* output in
+  **Rig settings**, then tick *Inject a test pulse* and choose its size, length and rate. The
+  Axoclamp-2B takes 10 × H nA per volt, which is 1 nA/V with the ×0.1 headstage; the read-out
+  shows the size of the step actually measured on Im, so a wrong scaling is visible at once.
+  The pulse runs in Monitor and in Record. With nerve stimulation in the same recording the
+  pulses are placed between the stimuli, clear of the EPP.
+
+What the number is depends on the amplifier, not on this program:
+
+| Situation | The read-out is |
+| --- | --- |
+| Electrode in the bath | Electrode resistance |
+| In a fibre, bridge balanced | Input resistance of the fibre |
+| In a fibre, bridge not balanced | Electrode resistance + input resistance |
+
+The value shown is the median of the latest steps (up to 8, none older than 3 s) and goes
+blank 3 s after the last step rather than leaving an old number standing. By default a step
+must be at least 0.05 nA, and the potential is averaged over 5 ms starting 10 ms after the
+step; these are in **Rig settings > Analysis**. The wait should be several membrane time
+constants, and a test pulse must outlast it. Steps too close together to be measured, and
+steps that coincide with an EPP, are not used.
+
+Things to know before leaving a cable on EXT. ME1 COMMAND:
+
+- That input is always live, whatever the DESTINATION switch says, and the manual warns that
+  any voltage on it other than zero drives a standing current through the electrode. The DAC
+  rests at 0 V; check that Im reads zero with the cable connected and the pulse off.
+- Balance the bridge before recording MEPPs with the pulse on. While a pulse lasts, an
+  unbalanced bridge adds the electrode's voltage drop to the recorded potential.
+- MEPPs are not searched for during a pulse, nor for 12 ms after any current step, and that
+  time is taken out of the time searched, so the MEPP frequency stays right. The price is
+  fewer MEPPs per minute: at the default 2 pulses per second about 12 % of the record
+  is set aside.
+
+**Review** gives the resistance of a whole recording (median and quartiles over all its
+steps) and stores the individual steps with the other results. In the simulated rig the
+electrode is 15 MΩ and the fibre 0.6 MΩ; switch on the *Current command* output to try it.
+
 ## How things are measured
 
 **MEPPs** are found by sliding a scaled template along the low-pass filtered trace (Clements
@@ -126,12 +176,18 @@ with a scale and an offset, and an event is taken where scale divided by the sta
 the fit exceeds the threshold (4 by default) and the amplitude lies between the smallest and
 largest allowed. Each event then gets its own baseline, peak amplitude, 10–90 % rise time,
 decay time constant and half-width from the trace itself. Around each nerve stimulus, 50 ms
-are left out.
+are left out, and so are current pulses and steps. The 15 ms before each of these are left out
+too, because an event there cannot be detected: the template fitted to it would reach into the
+artefact. The frequency is the number of events divided by the time actually searched.
 
 **EPPs** are measured from a baseline taken just before each stimulus to the peak within the
 search window after it, skipping the stimulus artefact (0.6 ms by default). In trains the
 baseline is the potential immediately before each stimulus, so each EPP is measured from the
 tail of the previous one.
+
+**Resistance** is ΔV/ΔI at each current step: the mean potential and current over 5 ms just
+before the step, and over 5 ms starting 10 ms after it. Steps are found on the current channel
+(a change of at least 0.05 nA within a millisecond that stands out from the noise).
 
 **Normalisation and non-linear summation.** Amplitudes are scaled to a standard resting
 potential (−75 mV) by the ratio of driving forces, with the reversal potential at 0 mV. EPPs
@@ -176,19 +232,25 @@ vm  = squeeze(rec.data(:, 1, :));            % samples x sweeps, mV
 plot(rec.t * 1e3, vm); xline(rec.stim_s * 1e3, ':');
 ```
 
+`rec.stim_s` holds the nerve stimuli and `rec.pulse_s` the current test pulses; they are never
+mixed. Resistance saved from Review is in `rec.analysis.resistance`.
+
 Python:
 
 ```python
 from nmjrec.storage import Recording
 with Recording("m12_f03_EPP_001.h5") as rec:
     vm = rec.read_sweeps("vm")               # sweeps x samples, mV
-    stim = rec.stim_times()                  # s, within the sweep
+    stim = rec.stim_times()                  # nerve stimuli: s, within the sweep
+    # current test pulses, if any: rec.stim_times(rec.current_output)
 ```
 
 ## What it does not do
 
 - Voltage clamp protocols (two-electrode clamp of endplate currents). The current channel is
   recorded, but there is no command-potential output or leak subtraction.
+- Bridge balance and capacitance neutralisation. They are set on the amplifier; the test pulse
+  and the resistance read-out are there to help you set and check them.
 - Control of the Aurora lever, the Sutter manipulator or the temperature controller.
 - The original 1401 and 1401plus. Micro1401 and Power1401 models of any generation should work.
 

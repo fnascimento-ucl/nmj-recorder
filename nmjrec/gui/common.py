@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..analysis import DetectionParams, EPPParams
+from ..analysis import DetectionParams, EPPParams, StepParams
 from ..config import RigConfig
 
 
@@ -21,6 +21,40 @@ def epp_params(rig: RigConfig) -> EPPParams:
     a = rig.analysis
     return EPPParams(baseline_ms=a.epp_baseline_ms, blank_ms=a.epp_blank_ms, search_ms=a.epp_search_ms,
                      lowpass_hz=a.lowpass_hz)
+
+
+def step_params(rig: RigConfig) -> StepParams:
+    a = rig.analysis
+    return StepParams(min_step_na=a.r_min_step_na, settle_ms=a.r_settle_ms, average_ms=a.r_average_ms)
+
+
+_VOLTS = {"v": 1.0, "mv": 1e-3, "uv": 1e-6, "µv": 1e-6, "μv": 1e-6}
+_AMPS = {"a": 1.0, "ma": 1e-3, "ua": 1e-6, "µa": 1e-6, "μa": 1e-6, "na": 1e-9, "pa": 1e-12}
+
+
+def to_mv_na(vm_units: str, im_units: str) -> tuple[float, float] | None:
+    """Factors that turn the potential and current channels into mV and nA (so that mV / nA = megohms).
+
+    None when a channel's units are not a potential or a current: a resistance then cannot be given.
+    """
+    v, i = _VOLTS.get(vm_units.strip().lower()), _AMPS.get(im_units.strip().lower())
+    return None if v is None or i is None else (v / 1e-3, i / 1e-9)
+
+
+def resistance_lines(summary: dict) -> list[str]:
+    """Lines for a results box, from ``summarize_steps``."""
+    if not summary.get("n"):
+        return []
+    n = summary["n"]
+    return ["", f"Resistance: {fmt_resistance(summary['r_median_mohm'])} (median of {n} current "
+                f"step{'' if n == 1 else 's'} of {summary['di_median_na']:.2f} nA; quartiles "
+                f"{fmt_resistance(summary['r_q1_mohm'])} to {fmt_resistance(summary['r_q3_mohm'])})"]
+
+
+def fmt_resistance(r_mohm: float) -> str:
+    if r_mohm is None or not np.isfinite(r_mohm):
+        return "—"
+    return f"{r_mohm:.1f} MΩ" if abs(r_mohm) >= 10 else f"{r_mohm:.2f} MΩ"
 
 
 def write_csv(path: Path | str, columns: dict[str, np.ndarray]) -> None:

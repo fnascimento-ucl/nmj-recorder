@@ -142,23 +142,46 @@ def measure_event(xf: np.ndarray, fs: float, i_on: int, i_limit: int, prm: Detec
     return dict(peak_i=ipk, amplitude=amp, baseline=base, rise_ms=rise_ms, decay_ms=decay_ms, halfwidth_ms=half_ms)
 
 
+TEMPLATE_DECAYS = 5.0  # length of the detection template after the onset, in decay time constants
+
+
+def excluded_mask(n: int, fs: float, exclude, prm: DetectionParams, lead: bool = True) -> np.ndarray:
+    """Samples at which an event may not start, for windows given in seconds.
+
+    With ``lead``, each window also covers the stretch before it in which an
+    event cannot be detected, because the template fitted to it would reach
+    into the window (a stimulus artefact or a current pulse there spoils the
+    fit). Counting that stretch as searched would make the frequency read low.
+    """
+    mask = np.zeros(n, dtype=bool)
+    before = int(round(max(TEMPLATE_DECAYS * prm.decay_ms, prm.peak_window_ms) * 1e-3 * fs)) if lead else 0
+    for a, b in exclude or []:
+        mask[max(0, int(a * fs) - before):max(0, int(np.ceil(b * fs)))] = True
+    return mask
+
+
 def detect_events(x: np.ndarray, fs: float, prm: DetectionParams | None = None,
                   exclude: list[tuple[float, float]] | None = None, t0: float = 0.0) -> Events:
     """Detect and measure events in a continuous trace.
 
     ``exclude`` lists time windows (s, relative to the start of ``x``) that are
-    not searched, e.g. around nerve stimuli. ``t0`` is added to reported times.
+    not searched, e.g. around nerve stimuli and current pulses; no measurement
+    reads into them either (an event shortly before one keeps its amplitude,
+    and its decay is fitted only up to the window). ``t0`` is added to
+    reported times.
     """
     prm = prm or DetectionParams()
     x = np.asarray(x, dtype=float) * (1 if prm.polarity >= 0 else -1)
     n = len(x)
-    excluded = np.zeros(n, dtype=bool)
-    for a, b in exclude or []:
-        excluded[max(0, int(a * fs)):max(0, int(np.ceil(b * fs)))] = True
+    excluded = excluded_mask(n, fs, exclude, prm)
     analysed_s = float((~excluded).sum()) / fs
+    # for every sample, the start of the next window: measurements stop there
+    inside = excluded_mask(n, fs, exclude, prm, lead=False)
+    wall = np.minimum.accumulate(np.where(inside, np.arange(n), n)[::-1])[::-1] if inside.any() else None
 
     pre = max(2, int(round(0.001 * fs)))  # flat lead-in so the fit locks onto the onset
-    template = np.concatenate((np.zeros(pre), biexp_kernel(fs, prm.rise_ms, prm.decay_ms, 5.0 * prm.decay_ms)))
+    template = np.concatenate((np.zeros(pre), biexp_kernel(fs, prm.rise_ms, prm.decay_ms,
+                                                           TEMPLATE_DECAYS * prm.decay_ms)))
     crit, _ = template_match(x, template)
     if len(crit) == 0:
         return Events(analysed_s=analysed_s)
@@ -189,6 +212,8 @@ def detect_events(x: np.ndarray, fs: float, prm: DetectionParams | None = None,
     rows = []
     for k, on in enumerate(onsets):
         limit = onsets[k + 1] if k + 1 < len(onsets) else n
+        if wall is not None:
+            limit = min(limit, int(wall[on]))
         m = measure_event(xf, fs, on, limit, prm)
         if m is None:
             continue
@@ -205,14 +230,23 @@ def detect_events(x: np.ndarray, fs: float, prm: DetectionParams | None = None,
 
 
 def average_event(x: np.ndarray, fs: float, onset_s: np.ndarray, pre_ms: float = 2.0, post_ms: float = 20.0,
-                  t0: float = 0.0) -> tuple[np.ndarray, np.ndarray, int]:
-    """Baseline-subtracted mean waveform aligned on event onsets: (time ms, mean, n used)."""
+                  t0: float = 0.0, exclude: list[tuple[float, float]] | None = None
+                  ) -> tuple[np.ndarray, np.ndarray, int]:
+    """Baseline-subtracted mean waveform aligned on event onsets: (time ms, mean, n used).
+
+    Events whose stretch of trace runs into one of the ``exclude`` windows (a
+    stimulus, a current pulse) are left out of the mean.
+    """
     pre, post = int(round(pre_ms * 1e-3 * fs)), int(round(post_ms * 1e-3 * fs))
     t = np.arange(-pre, post) / fs * 1e3
     acc = np.zeros(pre + post)
     used = 0
+    dirty = np.zeros(len(x) + 1, dtype=np.int64)  # running count of excluded samples
+    for a, b in exclude or []:
+        dirty[max(0, int((a - t0) * fs)) + 1:max(0, int(np.ceil((b - t0) * fs))) + 1] = 1
+    dirty = np.cumsum(dirty)
     for on in np.round((np.asarray(onset_s) - t0) * fs).astype(int):
-        if on - pre < 0 or on + post > len(x):
+        if on - pre < 0 or on + post > len(x) or dirty[on + post] != dirty[on - pre]:
             continue
         seg = x[on - pre:on + post]
         acc += seg - seg[:max(1, pre - 2)].mean()
@@ -250,17 +284,20 @@ class OnlineDetector:
         self._t0 = 0.0  # time of the first buffered sample
         self.total_s = 0.0  # stream time fully analysed so far
 
-    def feed(self, x: np.ndarray) -> Events:
+    def feed(self, x: np.ndarray, exclude: list[tuple[float, float]] | None = None) -> Events:
+        """``exclude``: windows (s, stream time) not to be searched, e.g. around stimuli and current steps."""
         self._buf = np.concatenate((self._buf, np.asarray(x, dtype=float)))
         n = len(self._buf)
         if n < self._left + self._right + self._block:
             return Events()
-        ev = detect_events(self._buf, self.fs, self.prm, t0=self._t0)
+        rel = [(a - self._t0, b - self._t0) for a, b in exclude or []]
+        ev = detect_events(self._buf, self.fs, self.prm, rel, t0=self._t0)
         lo, hi = self._t0 + self._left / self.fs, self._t0 + (n - self._right) / self.fs
         keep = (ev.onset_s >= lo) & (ev.onset_s < hi)
         ev = ev.select(keep)
-        ev.analysed_s = hi - lo
-        self.total_s += hi - lo
+        searched = ~excluded_mask(n, self.fs, rel, self.prm)
+        ev.analysed_s = float(searched[self._left:n - self._right].sum()) / self.fs
+        self.total_s += ev.analysed_s
         drop = n - self._left - self._right
         self._buf = self._buf[drop:]
         self._t0 += drop / self.fs

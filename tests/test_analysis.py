@@ -72,8 +72,9 @@ def test_exclusion_windows_remove_events_and_time():
     model = NMJModel(FS, NMJParams(mepp_rate_hz=3.0), np.random.default_rng(3))
     vm = model.generate(int(FS * 20))
     ev = detect_events(vm, FS, exclude=[(5.0, 15.0)])
-    assert ev.analysed_s == pytest.approx(10.0, abs=0.01)
-    assert not np.any((ev.onset_s > 5.0) & (ev.onset_s < 15.0))
+    # the 15 ms before the window are not searched either: the template would reach into it
+    assert ev.analysed_s == pytest.approx(10.0 - 0.015, abs=0.001)
+    assert not np.any((ev.onset_s > 5.0 - 0.015) & (ev.onset_s < 15.0))
 
 
 def test_online_detector_matches_offline():
@@ -148,3 +149,156 @@ def test_corrections_are_consistent():
     assert normalize_amplitude(1.0, -60.0) == pytest.approx(1.25)
     assert np.isnan(correct_nls(74.0, -75.0, f=1.0))  # EPP at the reversal potential: undefined
     assert quantal_content_failures(100, 37) == pytest.approx(np.log(100 / 37))
+
+
+# ---- resistance from current steps -------------------------------------------------------
+def _pulsed(fs=20000.0, seconds=3.0, amp_na=-1.0, width_s=0.03, rate_hz=5.0, re_mohm=12.0, rin_mohm=0.8,
+            tau_ms=2.0, seed=0):
+    """Vm (mV) and Im (nA) for current pulses through an electrode (instant) into a fibre (charging)."""
+    from scipy.signal import lfilter
+
+    rng = np.random.default_rng(seed)
+    n = int(seconds * fs)
+    i = np.zeros(n)
+    for k in range(int(seconds * rate_hz)):
+        a = int((0.05 + k / rate_hz) * fs)
+        i[a:a + int(width_s * fs)] = amp_na
+    alpha = 1.0 - np.exp(-1.0 / (tau_ms * 1e-3 * fs))
+    membrane = lfilter([alpha], [1.0, alpha - 1.0], i * rin_mohm)
+    vm = -72.0 + i * re_mohm + membrane + rng.normal(0.0, 0.06, n)
+    return vm, i + rng.normal(0.0, 0.01, n)
+
+
+def test_resistance_from_current_pulses():
+    from nmjrec.analysis import measure_steps, summarize_steps
+
+    fs = 20000.0
+    vm, im = _pulsed(fs)
+    steps = measure_steps(vm, im, fs)
+    assert len(steps.edges_s) == 30 and len(steps) == 30  # 15 pulses, both edges of each
+    assert np.allclose(steps.r_mohm, 12.8, rtol=0.02)  # electrode + fibre, the bridge not balanced
+    assert np.allclose(np.abs(steps.di_na), 1.0, atol=0.01)
+    assert np.allclose(steps.edges_na[:2], [-1.0, 1.0], atol=0.05)
+    assert np.allclose(np.sort(steps.time_s)[:2], [0.05, 0.08], atol=0.0005)
+    s = summarize_steps(steps)
+    assert s["n"] == 30 and s["r_median_mohm"] == pytest.approx(12.8, rel=0.01)
+
+    # bridge balanced: only the fibre's input resistance is left, and it is still resolved
+    vm, im = _pulsed(fs, re_mohm=0.0, rin_mohm=0.8)
+    assert np.median(measure_steps(vm, im, fs).r_mohm) == pytest.approx(0.8, rel=0.05)
+
+    # no current steps, no resistance; noise alone is never taken for a step
+    quiet = measure_steps(vm, np.random.default_rng(1).normal(0.0, 0.03, len(vm)), fs)
+    assert len(quiet.edges_s) == 0 and summarize_steps(quiet) == {"n": 0}
+
+    # a pulse too short for the membrane to charge is found, but not measured
+    vm, im = _pulsed(fs, width_s=0.005)
+    short = measure_steps(vm, im, fs)
+    assert len(short.edges_s) == 30 and len(short) == 0
+
+    # a step made while an evoked response is under way is found but not used
+    vm, im = _pulsed(fs)
+    clear = measure_steps(vm, im, fs).clear_of([(0.0, 0.06), (1.249, 1.30)])
+    assert len(clear) == 30 - 1 - 2 and len(clear.edges_s) == 30  # 0.05 s; 1.25 and 1.28 s (its baseline overlaps)
+    assert clear.time_s[0] == pytest.approx(0.08, abs=0.0005)
+
+    # a slow change on a knob is not a step
+    ramp = np.linspace(0.0, 2.0, int(fs))
+    assert len(measure_steps(-70 + 12.8 * ramp, ramp, fs).edges_s) == 0
+
+
+def test_online_resistance_matches_offline_whatever_the_chunking():
+    from nmjrec.analysis import OnlineResistance, measure_steps
+
+    fs = 20000.0
+    vm, im = _pulsed(fs, seconds=4.0, amp_na=0.5, rate_hz=7.0, seed=3)
+    offline = measure_steps(vm, im, fs)
+    assert len(offline) == 56
+    rng = np.random.default_rng(5)
+    for sizes in ([2000], [137, 4096, 911], [50, 60, 70]):
+        meter, got_t, got_r, i = OnlineResistance(fs), [], [], 0
+        while i < len(vm):
+            n = sizes[rng.integers(len(sizes))]
+            out = meter.feed(vm[i:i + n], im[i:i + n])
+            got_t.extend(out.time_s)
+            got_r.extend(out.r_mohm)
+            i += n
+        # every step once, in order, the same as offline; only the very last may still be pending
+        assert len(offline) - 1 <= len(got_t) <= len(offline)
+        assert np.allclose(got_t, offline.time_s[:len(got_t)], atol=1e-9)
+        assert np.allclose(got_r, offline.r_mohm[:len(got_r)], rtol=1e-9)
+        # each pulse is seen as one stretch to leave out, from before its start to after its end
+        w = meter.windows(0.0)
+        assert len(w) == 28 and all(0.030 < b - a < 0.046 for a, b in w)
+
+
+def test_pulses_are_left_out_whole_and_lone_steps_only_at_the_step():
+    from nmjrec.analysis import exclusion_windows
+
+    w = exclusion_windows([1.0, 1.03, 2.0, 4.0, 4.5], [-1.0, 1.02, 0.5, -1.0, 0.4], before_s=0.002, after_s=0.012)
+    assert w == [pytest.approx((0.998, 1.042)),  # a pulse: on and off of the same size within a second
+                 pytest.approx((1.998, 2.012)),  # a step that stays
+                 pytest.approx((3.998, 4.012)), pytest.approx((4.498, 4.512))]  # undone only in part: two steps
+    assert exclusion_windows([]) == []
+
+
+def test_current_steps_are_not_mistaken_for_mepps():
+    from nmjrec.analysis import exclusion_windows, find_edges
+
+    fs = 20000.0
+    for amp, re, rin, tau in [(-1.0, 0.0, 0.8, 2.0), (1.0, 0.0, 2.0, 1.0), (0.2, 12.0, 0.8, 2.0), (-0.5, 0.0, 1.5, 0.5)]:
+        vm, im = _pulsed(fs, seconds=5.0, amp_na=amp, re_mohm=re, rin_mohm=rin, tau_ms=tau, seed=2)  # no MEPPs at all
+        assert len(detect_events(vm, fs, DetectionParams())) == 0  # a step does not decay like a MEPP
+    # the pulses are left out of the search altogether, and counted out of the time searched
+    idx, size = find_edges(im, fs)
+    windows = exclusion_windows(idx / fs, size)
+    ev = detect_events(vm, fs, DetectionParams(), windows)
+    assert len(windows) == 25 and len(ev) == 0
+    # ... each with the 15 ms before it, in which the template would reach into the pulse
+    assert ev.analysed_s == pytest.approx(5.0 - 25 * (0.044 + 0.015), abs=0.01)
+
+    # the streaming detector leaves out the same stretches, and counts them out of the time it searched
+    plain, det = OnlineDetector(fs), OnlineDetector(fs)
+    for a in range(0, len(vm), 3000):
+        assert len(plain.feed(vm[a:a + 3000])) == 0 and len(det.feed(vm[a:a + 3000], windows)) == 0
+    lo = plain._left / fs
+    hi = lo + plain.total_s  # what the plain detector searched, without a gap
+    left_out = sum(max(0.0, min(b, hi) - max(a - 0.015, lo)) for a, b in windows)
+    assert left_out > 0.9 and plain.total_s - det.total_s == pytest.approx(left_out, abs=25 * 2 / fs)
+
+
+def _mepps_and_a_pulse(onsets, fs=20000.0, pulse=(1.100, 1.130)):
+    """1 mV MEPPs at the given onsets and one current pulse seen through an unbalanced bridge (-15 mV)."""
+    rng = np.random.default_rng(8)
+    kernel = biexp_kernel(fs, 0.5, 3.0, 30.0)
+    vm = -72.0 + rng.normal(0.0, 0.03, int(2.0 * fs))
+    for t in onsets:
+        i = int(t * fs)
+        vm[i:i + len(kernel)] += 1.0 * kernel / kernel.max()
+    vm[int(pulse[0] * fs):int(pulse[1] * fs)] -= 15.0
+    return vm, [(pulse[0] - 0.002, pulse[1] + 0.012)]
+
+
+def test_a_mepp_just_before_a_pulse_is_measured_without_reading_into_it():
+    from nmjrec.analysis import average_event
+
+    fs = 20000.0
+    onsets = [0.20, 0.50, 0.80, 1.078, 1.40]  # the fourth is 22 ms before the pulse
+    vm, windows = _mepps_and_a_pulse(onsets)
+    ev = detect_events(vm, fs, DetectionParams(), windows)
+    assert np.allclose(ev.onset_s, onsets, atol=0.0005)
+    assert np.allclose(ev.amplitude, 1.0, atol=0.12)  # the one before the pulse included
+    assert np.allclose(ev.decay_ms, 3.0, atol=0.5)  # its decay is not fitted through the pulse
+    assert np.allclose(ev.halfwidth_ms, ev.halfwidth_ms[0], atol=0.5)
+    t, mean, used = average_event(vm, fs, ev.onset_s, post_ms=25.0, exclude=windows)
+    assert used == 4 and mean.min() > -0.1 and mean.max() == pytest.approx(1.0, abs=0.08)
+    t, mean, used = average_event(vm, fs, ev.onset_s, post_ms=25.0)  # without the windows the pulse gets into the mean
+    assert used == 5 and mean.min() < -2.0
+
+    # closer to the pulse than the length of the detection template, an event cannot be detected (with or
+    # without the windows): that stretch is not searched, and it is not counted as searched
+    vm, windows = _mepps_and_a_pulse([0.20, 0.50, 0.80, 1.090, 1.40])
+    assert len(detect_events(vm, fs, DetectionParams())) == 4
+    found = detect_events(vm, fs, DetectionParams(), windows)
+    assert np.allclose(found.onset_s, [0.20, 0.50, 0.80, 1.40], atol=0.0005)
+    assert found.analysed_s == pytest.approx(2.0 - (0.044 + 0.015), abs=0.001)

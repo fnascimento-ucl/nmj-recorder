@@ -85,7 +85,15 @@ class RigDialog(QtWidgets.QDialog):
         self.tbl_out = QtWidgets.QTableWidget(0, len(OUT_COLS))
         self.tbl_out.setHorizontalHeaderLabels(OUT_COLS)
         self.tbl_out.horizontalHeader().setStretchLastSection(True)
+        self.tbl_out.setColumnWidth(0, 60)
+        self.tbl_out.setColumnWidth(1, 190)  # room for "Current command"
         lay.addWidget(self.tbl_out)
+        hint = QtWidgets.QLabel(
+            "A ttl output triggers the nerve stimulator. An analog output in nA is the amplifier's current "
+            "command, used for the resistance test pulse: wire it to EXT. ME1 COMMAND and enable it here. "
+            "Axoclamp-2B: 10 \u00d7 H nA per volt = 1 nA/V with the \u00d70.1 headstage.")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
         row = QtWidgets.QHBoxLayout()
         add = QtWidgets.QPushButton("Add output")
         add.clicked.connect(lambda: self._add_output(OutputConfig("Output", self.tbl_out.rowCount())))
@@ -121,6 +129,9 @@ class RigDialog(QtWidgets.QDialog):
             "epp_blank_ms": dspin(0.0, 10.0, a.epp_blank_ms, 0.1, 2, " ms"),
             "epp_search_ms": dspin(1.0, 200.0, a.epp_search_ms, 1.0, 1, " ms"),
             "epp_baseline_ms": dspin(0.2, 50.0, a.epp_baseline_ms, 0.5, 1, " ms"),
+            "r_min_step_na": dspin(0.01, 10.0, a.r_min_step_na, 0.01, 2, " nA"),
+            "r_settle_ms": dspin(0.5, 500.0, a.r_settle_ms, 1.0, 1, " ms"),
+            "r_average_ms": dspin(0.5, 200.0, a.r_average_ms, 1.0, 1, " ms"),
         }
         labels = {
             "standard_rmp_mv": "Standard resting potential (amplitudes are normalised to it)",
@@ -135,6 +146,9 @@ class RigDialog(QtWidgets.QDialog):
             "epp_blank_ms": "Stimulus artefact blanking",
             "epp_search_ms": "EPP peak search window after the stimulus",
             "epp_baseline_ms": "EPP baseline window before the stimulus",
+            "r_min_step_na": "Resistance: smallest current step used",
+            "r_settle_ms": "Resistance: wait after the step (several membrane time constants)",
+            "r_average_ms": "Resistance: averaging window before and after the step",
         }
         for key, widget in self.an.items():
             f.addRow(labels[key], widget)

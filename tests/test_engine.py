@@ -174,3 +174,111 @@ def test_loopback_measures_dac_latency():
     latency = measure_dac_latency(dev, dac=0, adc=3, rate_hz=20000.0)
     # the edge lies between the last fine sample of one frame and the first of the next
     assert latency == pytest.approx(1 / 20000.0, abs=1 / (8 * 20000.0))
+
+
+# ---- resistance: current injected through the amplifier ---------------------------------
+def _rig_with_current_command(**params):
+    from nmjrec.config import CURRENT_OUTPUT
+
+    rig = default_rig()
+    out = next(o for o in rig.outputs if o.name == CURRENT_OUTPUT)
+    assert out.enabled is False and rig.current_output() is None  # off until the user wires and enables it
+    out.enabled = True
+    dev = SimulatedDevice(realtime=False, seed=4, params=NMJParams(**params))
+    dev.apply_rig(rig)
+    dev.open()
+    return rig, dev, Engine(dev, rig)
+
+
+def _test_pulse(rig, amp_na=-1.0, rate_hz=5.0, width_s=0.03, nerve_rate_hz=None):
+    cur = rig.current_output().name
+    if nerve_rate_hz is None:
+        return Protocol("Resistance test", sweep_duration_s=1.0 / rate_hz,
+                        trains=[PulseTrain(cur, start_s=0.05, width_s=width_s, amplitude=amp_na)])
+    period = 1.0 / nerve_rate_hz
+    return Protocol("Stimulation and resistance test", sweep_duration_s=period, trains=[
+        PulseTrain(rig.nerve_output().name, start_s=0.05),
+        PulseTrain(cur, start_s=0.15, n_pulses=int((period - 0.25) * rate_hz), rate_hz=rate_hz, width_s=width_s,
+                   amplitude=amp_na)])
+
+
+def test_resistance_is_read_from_a_recording_with_test_pulses(tmp_path):
+    from nmjrec.analysis import measure_steps, summarize_steps
+
+    rig, dev, eng = _rig_with_current_command(mepp_rate_hz=2.0)
+    path = tmp_path / "r.h5"
+    eng.start_continuous(path, stim=_test_pulse(rig, nerve_rate_hz=1.0))
+    while eng.frames < 20000 * 6:
+        time.sleep(0.01)
+    eng.stop()
+    assert eng.last_error is None
+    with Recording(path) as rec:
+        vm, im = rec.read("vm"), rec.read("im")
+        s = summarize_steps(measure_steps(vm, im, rec.fs))
+        assert s["n"] >= 30 and s["di_median_na"] == pytest.approx(1.0, abs=0.02)
+        assert s["r_median_mohm"] == pytest.approx(15.6, rel=0.03)  # 15 electrode + 0.6 fibre, bridge unbalanced
+        # nerve stimuli and test pulses are stored apart; the default is the nerve only
+        nerve, pulses = rec.stim_times(), rec.stim_times(rig.current_output().name)
+        assert rec.stim_outputs == ["Nerve stim", "Current command"]
+        assert np.allclose(np.diff(nerve), 1.0) and len(nerve) in (6, 7)
+        assert len(pulses) == 3 * len(nerve) and not np.isin(np.round(nerve, 4), np.round(pulses, 4)).any()
+        epp = measure_epps(vm, rec.fs, nerve)  # EPPs are still found at the nerve stimuli
+        assert np.nanmean(epp.amplitude) > 10
+
+    # test pulses only: nothing may be mistaken for a nerve stimulus
+    path2 = tmp_path / "r2.h5"
+    eng.start_continuous(path2, stim=_test_pulse(rig))
+    while eng.frames < 20000 * 2:
+        time.sleep(0.01)
+    eng.stop()
+    with Recording(path2) as rec:
+        assert len(rec.stim_times()) == 0 and len(rec.stim_times("Current command")) >= 9
+
+
+def test_resistance_with_the_bridge_balanced_and_with_current_from_the_amplifier():
+    from nmjrec.analysis import OnlineResistance
+
+    # bridge balanced: the fibre's input resistance alone
+    rig, dev, eng = _rig_with_current_command(bridge_balance=1.0, input_mohm=0.9)
+    meter, values = OnlineResistance(20000.0), []
+    eng.on_block = lambda b: values.extend(meter.feed(b.data[:, 0], b.data[:, 1]).r_mohm)
+    eng.start_continuous(stim=_test_pulse(rig, amp_na=-2.0))
+    while eng.frames < 20000 * 3:
+        time.sleep(0.01)
+    eng.stop()
+    assert len(values) >= 20 and np.median(values) == pytest.approx(0.9, rel=0.05)
+
+    # no DAC involved at all: the amplifier's own step command, seen only through the Im channel
+    rig, dev, eng = make(seed=6)
+    assert rig.current_output() is None
+    dev.manual_pulse = (0.5, 0.4, 0.05)  # +0.5 nA for 50 ms every 400 ms
+    meter, values = OnlineResistance(20000.0), []
+    eng.on_block = lambda b: values.extend(meter.feed(b.data[:, 0], b.data[:, 1]).r_mohm)
+    eng.start_continuous()
+    while eng.frames < 20000 * 3:
+        time.sleep(0.01)
+    eng.stop()
+    assert len(values) >= 10 and np.median(values) == pytest.approx(15.6, rel=0.03)
+
+
+def test_test_pulses_are_never_counted_as_mepps():
+    """A fibre with no MEPPs at all, pulsed through a bridge that is not balanced, then one that is."""
+    from nmjrec.analysis import DetectionParams, OnlineDetector, OnlineResistance, detect_events
+
+    for balance, amp in ((0.0, -1.0), (0.0, 1.0), (1.0, -1.0)):
+        rig, dev, eng = _rig_with_current_command(mepp_rate_hz=0.0, bridge_balance=balance)
+        fs = 20000.0
+        det, meter, false, vm = OnlineDetector(fs, DetectionParams()), OnlineResistance(fs), [], []
+
+        def on_block(b):
+            meter.feed(b.data[:, 0], b.data[:, 1])
+            false.extend(det.feed(b.data[:, 0], meter.windows(b.t0 - 4.0)).onset_s)
+            vm.append(b.data[:, 0].copy())
+
+        eng.on_block = on_block
+        eng.start_continuous(stim=_test_pulse(rig, amp_na=amp))
+        while eng.frames < fs * 12:
+            time.sleep(0.01)
+        eng.stop()
+        assert false == [] and 5.0 < det.total_s < 0.72 * 12  # 5 pulses a second, 59 ms set aside for each
+        assert len(detect_events(np.concatenate(vm).astype(float), fs, DetectionParams())) == 0  # nor without help

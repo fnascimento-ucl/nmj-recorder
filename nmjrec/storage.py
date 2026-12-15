@@ -16,7 +16,9 @@ Layout::
     /sweep_start_s    float64 [sweeps]   host clock, seconds from recording start
     /stim             attrs: output names; datasets: pulse onset times (s) per
                       output, within the sweep (episodic) or within one stimulus
-                      period (continuous, attr period_s)
+                      period (continuous, attr period_s). Nerve stimuli and
+                      current test pulses are separate outputs; which is which
+                      is in rig_json (an analogue output in nA = current pulses)
     /dac_wave         float32 [frames, dacs]  the command waveform, volts
     /notes            text notes with their time (s from recording start)
     /analysis/<name>  result tables written by the analysis (one dataset per column)
@@ -34,7 +36,7 @@ import h5py
 import numpy as np
 
 from . import __version__
-from .config import ChannelConfig
+from .config import ChannelConfig, is_current_command
 
 FORMAT = "nmjrec"
 VERSION = 1
@@ -226,13 +228,34 @@ class Recording:
         return self._f["sweep_start_s"][:] if "sweep_start_s" in self._f else np.zeros(0)
 
     # ---- stimulus -----------------------------------------------------------
-    def stim_times(self, output: int = 0) -> np.ndarray:
-        """Stimulus onsets in seconds, corrected for the measured DAC latency.
+    def _output_index(self, output: int | str | None) -> int | None:
+        """Position of an output among the stored pulse times; None = the nerve stimulator."""
+        if isinstance(output, int):
+            return output
+        names = self.stim_outputs
+        if isinstance(output, str):
+            return names.index(output) if output in names else None
+        current = {o.get("name") for o in self.rig.get("outputs", [])
+                   if is_current_command(o.get("kind", ""), o.get("units", ""))}
+        return next((i for i, name in enumerate(names) if name not in current), None)
 
-        Episodic: times within each sweep. Continuous: every onset in the
-        whole recording (the stimulus period repeats exactly, on the ADC clock).
+    @property
+    def current_output(self) -> str | None:
+        """Name of the output that carried current test pulses in this recording, if any."""
+        current = {o.get("name") for o in self.rig.get("outputs", [])
+                   if is_current_command(o.get("kind", ""), o.get("units", ""))}
+        return next((name for name in self.stim_outputs if name in current), None)
+
+    def stim_times(self, output: int | str | None = None) -> np.ndarray:
+        """Pulse onsets in seconds, corrected for the measured DAC latency.
+
+        With no argument, the nerve stimuli (never the current test pulses,
+        which are a different output: ask for those by name). Episodic: times
+        within each sweep. Continuous: every onset in the whole recording (the
+        period repeats exactly, on the ADC clock).
         """
-        if "stim" not in self._f or f"times_s_{output}" not in self._f["stim"]:
+        output = self._output_index(output) if "stim" in self._f else None
+        if output is None or f"times_s_{output}" not in self._f["stim"]:
             return np.zeros(0)
         g = self._f["stim"]
         t = g[f"times_s_{output}"][:] + float(g.attrs.get("latency_s", 0.0))
