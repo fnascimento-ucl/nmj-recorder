@@ -1,9 +1,10 @@
 # NMJ Recorder
 
 Acquisition and analysis of miniature endplate potentials (MEPPs) and evoked endplate
-potentials (EPPs) from intracellular recordings at the neuromuscular junction, written for
-this rig: Axoclamp-2B with an HS-2 ×0.1L headstage, a CED 1401 interface, and a Digitimer
-isolated stimulator on the nerve.
+potentials (EPPs) from intracellular recordings at the neuromuscular junction. It was written
+for a rig built around an Axoclamp-2B with an HS-2 ×0.1L headstage, a CED 1401 interface and a
+Digitimer isolated stimulator on the nerve. The defaults are for that rig; the scaling of
+every input and output can be changed in **Rig settings** for another amplifier.
 
 It does three things:
 
@@ -39,11 +40,11 @@ without changing which device the program connects to next time.
 
 ### 1. Install CED's 1401 support (once)
 
-This PC has Spike2 version 7, which brings only a 32-bit CED library and no `ADCMEM` command,
-so it is not enough. Download CED's free **1401 Windows installer** from
-<https://ced.co.uk/downloads/1401install> and run it with the option for programmers
-(C/C++/Python) ticked. That provides the 64-bit `Use1401` library and the standard command
-files. The USB driver for the 1401 is already installed here.
+Having Spike2 or Signal on the PC is not necessarily enough: Spike2 version 7, for example,
+brings only a 32-bit CED library and no `ADCMEM` command. Download CED's free **1401 Windows
+installer** from <https://ced.co.uk/downloads/1401install> and run it with the option for
+programmers (C/C++/Python) ticked. That provides the 64-bit `Use1401` library and the standard
+command files. `check_1401.bat` (step 3) reports what it finds and what is missing.
 
 ### 2. Wiring
 
@@ -267,9 +268,9 @@ with Recording("m12_f03_EPP_001.h5") as rec:
 - Control of the Aurora lever, the Sutter manipulator or the temperature controller.
 - The original 1401 and 1401plus. Micro1401 and Power1401 models of any generation should work.
 
-WinWCP and WinEDR, which you used before, are still maintained by John Dempster, run on
-current Windows and support the CED 1401; they remain a sound alternative and a useful
-cross-check for the first recordings made with this program.
+WinWCP and WinEDR, John Dempster's free programs from the University of Strathclyde, are
+maintained, run on current Windows and support the CED 1401; they remain a sound alternative
+and a useful cross-check for the first recordings made with this program.
 
 ## Where the rig settings live
 
@@ -286,14 +287,19 @@ rig, copy them into the file that travels:
 The data folder is not part of it: every PC records into its own `Documents\NMJ_Data`, and
 recordings are never put under version control.
 
-## Installing on another PC
+## Installing
 
-Python 3.10 or later, 64-bit, on Windows. In this folder:
+Python 3.10 or later, 64-bit, on Windows:
 
 ```
+git clone https://github.com/fnascimento-ucl/nmj-recorder.git
+cd nmj-recorder
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
+
+Without git, use **Code > Download ZIP** on the GitHub page and run the last two lines in the
+unpacked folder. `run_nmj_recorder.bat` then starts the program.
 
 Then CED's 1401 installer as in step 1 above. To run the tests: `.venv\Scripts\python -m pytest`.
 The ABF tests also need `pyabf` and `neo` (`pip install pyabf neo`); without them they are skipped.
