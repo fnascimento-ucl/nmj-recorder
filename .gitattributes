@@ -1,3 +1,4 @@
 * text=auto
 *.bat text eol=crlf
 *.h5 binary
+*.ico binary

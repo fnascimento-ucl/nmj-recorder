@@ -26,7 +26,8 @@ exists for exactly that, and writes a report file that says which stage failed a
 
 ## Starting it
 
-Double-click `run_nmj_recorder.bat`. The first time, the device selector (top left) is on
+Double-click `run_nmj_recorder.bat`, or the **NMJ Recorder** shortcut on the desktop (magenta
+"NMJ" icon; `.venv\Scripts\python -m nmjrec.tools.shortcut` makes it again). The first time, the device selector (top left) is on
 **Simulated rig**: press Connect, then Monitor, Record or Run protocol to see how everything
 works with a simulated muscle fibre (resting potential near −72 mV, MEPPs of about 0.8 mV at
 3 per second, EPPs of about 20 mV). So that simulated data can never pass for a recording, the

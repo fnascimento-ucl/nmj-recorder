@@ -48,8 +48,17 @@ def main(argv: list[str] | None = None) -> int:
     saved_device = rig.device
     if args.sim:
         rig.device = "sim"
+    if sys.platform == "win32":  # its own taskbar button and icon, not Python's
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ucl.nmjrec.recorder")
     app = QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("NMJ Recorder")
+    icon = Path(__file__).with_name("gui") / "nmj.ico"
+    if icon.exists():
+        from PySide6 import QtGui
+
+        app.setWindowIcon(QtGui.QIcon(str(icon)))
     _report_crashes(config_path.with_name("nmjrec_error.log"))
     pal = theme.apply(app)
     window = MainWindow(rig, config_path, pal, saved_device=saved_device)
