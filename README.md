@@ -18,11 +18,11 @@ It does three things:
 
 | Part | State |
 | --- | --- |
-| Recording engine, file format, analysis, user interface | Tested end to end against a built-in simulated endplate (32 automated tests) |
-| CED 1401 back-end | Written from CED's programmer reference and tested against an emulated 1401 only (11 tests). **It has not yet talked to a real 1401.** |
+| Recording engine, file format, analysis, user interface | Tested end to end against a built-in simulated endplate (42 automated tests, 6 of which need `pyabf` and `neo`) |
+| CED 1401 back-end | Written from CED's programmer reference and tested against an emulated 1401 (13 tests). **It has been run on one real unit so far, a Power1401-3, first in December 2026.** Other models are untested. |
 | DAC-to-ADC delay of your 1401 | Unknown until measured with the loop-back test below |
 
-So the first session at the rig is a bring-up session, not an experiment. `check_1401.bat`
+So the first session at a new rig is a bring-up session, not an experiment. `check_1401.bat`
 exists for exactly that, and writes a report file that says which stage failed and why.
 
 ## Starting it
@@ -55,8 +55,8 @@ command files. `check_1401.bat` (step 3) reports what it finds and what is missi
 | 1401 **DAC 0** | Digitimer **trigger input** | A 5 V, 0.5 ms pulse per stimulus. Intensity and pulse width stay on the stimulator |
 
 Current is injected from the amplifier itself (step command or DC current knob); this program
-sends none. Any other inputs and outputs can be used; set them in **Rig settings** (on this rig
-the two inputs are the other way round: Im on ADC 0 and 10 Vm on ADC 1). To record more signals
+sends none. Any other inputs and outputs can be used; set them in **Rig settings** (on the rig
+this was written for, the two inputs are the other way round: Im on ADC 0 and 10 Vm on ADC 1). To record more signals
 (for example Aurora force and length) add channels there with the role `aux`.
 
 ### 3. Check the 1401
@@ -274,8 +274,10 @@ and a useful cross-check for the first recordings made with this program.
 
 ## Where the rig settings live
 
-`rig_defaults.json` holds this rig's settings (which input is Vm and which Im, scaling, sample
-rate, analysis constants) and travels with the program: a fresh copy starts from it. Each PC
+`rig_defaults.json` holds the settings of the rig this was written for (which input is Vm and
+which Im, scaling, sample rate, analysis constants) and travels with the program: a fresh copy
+starts from it. **On another rig, check Rig settings against your own wiring before the first
+recording**: the shipped file has Im on ADC 0, 10 Vm on ADC 1, a ±10 V Power1401-3 and 10 kHz. Each PC
 then keeps its own working copy, `rig_config.json`, which the program rewrites whenever it
 closes and which is therefore not under version control. After changing the settings on the
 rig, copy them into the file that travels:
