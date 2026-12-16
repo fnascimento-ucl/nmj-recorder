@@ -271,6 +271,21 @@ WinWCP and WinEDR, which you used before, are still maintained by John Dempster,
 current Windows and support the CED 1401; they remain a sound alternative and a useful
 cross-check for the first recordings made with this program.
 
+## Where the rig settings live
+
+`rig_defaults.json` holds this rig's settings (which input is Vm and which Im, scaling, sample
+rate, analysis constants) and travels with the program: a fresh copy starts from it. Each PC
+then keeps its own working copy, `rig_config.json`, which the program rewrites whenever it
+closes and which is therefore not under version control. After changing the settings on the
+rig, copy them into the file that travels:
+
+```
+.venv\Scripts\python -c "from nmjrec.config import RigConfig; RigConfig.load().save_as_rig_defaults()"
+```
+
+The data folder is not part of it: every PC records into its own `Documents\NMJ_Data`, and
+recordings are never put under version control.
+
 ## Installing on another PC
 
 Python 3.10 or later, 64-bit, on Windows. In this folder:

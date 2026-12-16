@@ -39,6 +39,32 @@ def test_rig_config_round_trip(tmp_path):
     assert rig.validate() == []
 
 
+def test_a_fresh_copy_starts_from_the_rig_settings_kept_with_the_program(tmp_path):
+    """rig_defaults.json travels with the program; rig_config.json is each PC's own working copy."""
+    import json
+
+    rig = default_rig()
+    rig.device, rig.sample_rate_hz, rig.adc_range_v = "ced1401", 10000.0, 10.0
+    rig.channels[0].adc, rig.channels[1].adc = 1, 0
+    rig.data_dir = str(tmp_path / "somebody" / "data")
+    shipped = rig.save_as_rig_defaults(tmp_path)
+    assert shipped.name == "rig_defaults.json" and "data_dir" not in json.loads(shipped.read_text())
+
+    fresh = RigConfig.load(tmp_path / "rig_config.json")  # no working copy yet
+    assert (fresh.device, fresh.sample_rate_hz, fresh.adc_range_v) == ("ced1401", 10000.0, 10.0)
+    assert [(c.role, c.adc) for c in fresh.channels] == [("vm", 1), ("im", 0)]
+    assert fresh.data_dir == RigConfig().data_dir != rig.data_dir  # this PC's own Documents folder
+
+    fresh.sample_rate_hz = 20000.0  # once the PC has its own settings, those are used
+    fresh.save(tmp_path / "rig_config.json")
+    assert RigConfig.load(tmp_path / "rig_config.json").sample_rate_hz == 20000.0
+
+    # the file in the project itself is valid and is this rig's wiring
+    from nmjrec.config import PROJECT_DIR, RIG_DEFAULTS_NAME
+    project = RigConfig.from_dict(json.loads((PROJECT_DIR / RIG_DEFAULTS_NAME).read_text(encoding="utf-8")))
+    assert project.validate() == [] and project.channel_by_role("vm") is not None
+
+
 def test_protocol_waveform():
     rig = default_rig()
     p = presets()["Train 50 Hz, 1 s"]

@@ -13,6 +13,9 @@ from pathlib import Path
 ADC_FULL_SCALE_COUNTS = 32768.0
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = PROJECT_DIR / "rig_config.json"
+# The rig's settings as kept with the program (and on GitHub). rig_config.json is this PC's working copy:
+# it is rewritten every time the program closes, so it is not under version control itself.
+RIG_DEFAULTS_NAME = "rig_defaults.json"
 CURRENT_OUTPUT = "Current command"
 
 
@@ -162,11 +165,26 @@ class RigConfig:
     def save(self, path: Path | str = DEFAULT_CONFIG_PATH) -> None:
         Path(path).write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
 
+    def save_as_rig_defaults(self, folder: Path | str = PROJECT_DIR) -> Path:
+        """Write these settings as the ones that travel with the program (``rig_defaults.json``).
+
+        The data folder is left out: it belongs to the PC and the user, and a
+        fresh copy uses Documents/NMJ_Data of whoever runs it.
+        """
+        d = self.to_dict()
+        d.pop("data_dir", None)
+        out = Path(folder) / RIG_DEFAULTS_NAME
+        out.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+        return out
+
     @classmethod
     def load(cls, path: Path | str = DEFAULT_CONFIG_PATH) -> "RigConfig":
         p = Path(path)
         if not p.exists():
-            return default_rig()
+            # a fresh copy of the program: start from the rig's settings that come with it, if any
+            p = p.with_name(RIG_DEFAULTS_NAME)
+            if not p.exists():
+                return default_rig()
         rig = cls.from_dict(json.loads(p.read_text(encoding="utf-8")))
         if not any(o.kind == "analog" for o in rig.outputs):
             # settings saved before the resistance test pulse existed: offer its output, switched off

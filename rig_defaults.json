@@ -1,0 +1,72 @@
+{
+  "device": "ced1401",
+  "sample_rate_hz": 10000.0,
+  "adc_range_v": 10.0,
+  "dac_range_v": 10.0,
+  "dac_latency_s": 0.0,
+  "save_abf": true,
+  "channels": [
+    {
+      "name": "Vm",
+      "adc": 1,
+      "units": "mV",
+      "volts_per_unit": 0.01,
+      "role": "vm",
+      "offset": 0.0,
+      "enabled": true
+    },
+    {
+      "name": "Im",
+      "adc": 0,
+      "units": "nA",
+      "volts_per_unit": 0.1,
+      "role": "im",
+      "offset": 0.0,
+      "enabled": true
+    }
+  ],
+  "outputs": [
+    {
+      "name": "Nerve stim",
+      "dac": 0,
+      "kind": "ttl",
+      "units": "V",
+      "units_per_volt": 1.0,
+      "ttl_high_v": 5.0,
+      "enabled": true
+    },
+    {
+      "name": "Current command",
+      "dac": 1,
+      "kind": "analog",
+      "units": "nA",
+      "units_per_volt": 1.0,
+      "ttl_high_v": 5.0,
+      "enabled": true
+    }
+  ],
+  "analysis": {
+    "standard_rmp_mv": -75.0,
+    "reversal_mv": 0.0,
+    "nls_factor": 0.8,
+    "mepp_rise_ms": 0.5,
+    "mepp_decay_ms": 3.0,
+    "mepp_threshold": 4.0,
+    "mepp_min_amp_mv": 0.2,
+    "mepp_max_amp_mv": 5.0,
+    "lowpass_hz": 2000.0,
+    "epp_blank_ms": 0.6,
+    "epp_search_ms": 12.0,
+    "epp_baseline_ms": 2.0,
+    "r_min_step_na": 0.05,
+    "r_settle_ms": 10.0,
+    "r_average_ms": 5.0
+  },
+  "ced": {
+    "dll_path": "",
+    "command_dir": "",
+    "unit": 0,
+    "clock": "H",
+    "ext_trigger_rising": false
+  }
+}
