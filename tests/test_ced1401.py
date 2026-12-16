@@ -252,6 +252,28 @@ def test_1401_errors_become_readable_messages():
     assert dev.read_adc(0) == pytest.approx(2.5)
 
 
+@pytest.mark.parametrize("encoding", ["utf-16-le", "latin-1"])
+def test_library_error_text_is_read_whole_in_either_character_width(encoding):
+    """The 64-bit Use1401 writes wide characters; read as bytes they stopped after one letter."""
+    import ctypes
+
+    from nmjrec.hardware.ced1401 import Use1401
+
+    messages = {-581: "The 1401 device driver cannot be found\nUSB:   check plugged in and powered", -1: ""}
+    width = len("x".encode(encoding))
+
+    class Lib:
+        def U14GetErrorString(self, code, buf, max_chars):
+            assert (max_chars + 1) * width <= ctypes.sizeof(buf)  # room for the terminator too
+            data = (messages[code][:max_chars] + "\0").encode(encoding)
+            ctypes.memmove(buf, data, len(data))
+
+    use = object.__new__(Use1401)
+    use.lib = Lib()
+    assert use.error_string(-581) == "The 1401 device driver cannot be found; USB:   check plugged in and powered"
+    assert use.error_string(-1) == "error -1"
+
+
 class TimedFake1401(Fake1401):
     """The emulated unit, with a ring buffer that fills at the programmed clock rate."""
 

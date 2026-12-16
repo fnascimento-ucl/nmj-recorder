@@ -153,9 +153,18 @@ class Use1401:
 
     # -- helpers --
     def error_string(self, code: int) -> str:
-        buf = ctypes.create_string_buffer(120)
-        self.lib.U14GetErrorString(code, buf, 119)
-        return buf.value.decode("latin-1", "replace") or f"error {code}"
+        # The 64-bit library writes wide (UTF-16) characters, older ones single bytes, and the
+        # length is counted in characters: the buffer has room for either.
+        max_chars = 255
+        buf = ctypes.create_string_buffer(2 * (max_chars + 1))
+        self.lib.U14GetErrorString(code, buf, max_chars)
+        raw = buf.raw
+        if raw[0] and not raw[1]:
+            text = raw.decode("utf-16-le", "replace").split("\0", 1)[0]
+        else:
+            text = raw.split(b"\0", 1)[0].decode("latin-1", "replace")
+        text = "; ".join(part.strip() for part in text.splitlines() if part.strip())
+        return text or f"error {code}"
 
     def _check(self, code: int, what: str) -> int:
         if code < 0:
