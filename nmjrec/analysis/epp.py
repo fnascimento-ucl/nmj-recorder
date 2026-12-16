@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .events import _cross_back, lowpass
+from .events import _cross_back, driving_force_scale, lowpass
 
 
 @dataclass
@@ -141,8 +141,11 @@ def correct_nls(epp, vm, reversal: float = 0.0, f: float = 0.8):
 
 
 def normalize_amplitude(amp, vm, standard: float = -75.0, reversal: float = 0.0):
-    """Scale an amplitude recorded at ``vm`` to the standard potential by the ratio of driving forces."""
-    return np.asarray(amp, dtype=float) * (standard - reversal) / (np.asarray(vm, dtype=float) - reversal)
+    """Scale an amplitude recorded at ``vm`` to the standard potential by the ratio of driving forces.
+
+    NaN where ``vm`` is too close to the reversal potential, or beyond it (see ``driving_force_scale``).
+    """
+    return np.asarray(amp, dtype=float) * driving_force_scale(vm, standard, reversal)
 
 
 def quantal_content_direct(epp_amp, epp_vm, mepp_amp_norm: float, standard: float = -75.0, reversal: float = 0.0,
@@ -155,10 +158,12 @@ def quantal_content_direct(epp_amp, epp_vm, mepp_amp_norm: float, standard: floa
     corrected = normalize_amplitude(correct_nls(epp_amp, epp_vm, reversal, f), epp_vm, standard, reversal)
     ok = np.isfinite(corrected)
     mean = float(np.mean(corrected[ok])) if ok.any() else float("nan")
-    return dict(n=int(ok.sum()), epp_raw_mean=float(np.nanmean(epp_amp)), epp_corrected_mean=mean,
+    usable = mepp_amp_norm is not None and np.isfinite(mepp_amp_norm) and mepp_amp_norm > 0
+    return dict(n=int(ok.sum()), epp_raw_mean=float(np.nanmean(epp_amp)) if np.size(epp_amp) else float("nan"),
+                epp_corrected_mean=mean,
                 epp_corrected_sd=float(np.std(corrected[ok], ddof=1)) if ok.sum() > 1 else float("nan"),
-                mepp_amp=float(mepp_amp_norm), quantal_content=mean / mepp_amp_norm if mepp_amp_norm else float("nan"),
-                corrected=corrected)
+                mepp_amp=float(mepp_amp_norm) if usable else float("nan"),
+                quantal_content=mean / mepp_amp_norm if usable else float("nan"), corrected=corrected)
 
 
 def quantal_content_failures(n_trials: int, n_failures: int) -> float:

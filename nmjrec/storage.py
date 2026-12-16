@@ -169,6 +169,7 @@ class Recording:
             raise ValueError(f"{self.path.name} is not an NMJ Recorder file")
         self.mode: str = f.attrs["mode"]
         self.fs: float = float(f.attrs["sample_rate_hz"])
+        self.adc_range_v: float = float(f.attrs["adc_range_v"])
         self.created: str = f.attrs.get("created", "")
         self.rig: dict = json.loads(f.attrs.get("rig_json", "{}"))
         self.protocol: dict = json.loads(f.attrs.get("protocol_json", "{}"))
@@ -182,6 +183,11 @@ class Recording:
         self._raw = f["raw"]
 
     # ---- shape ----------------------------------------------------------
+    @property
+    def raw(self):
+        """The stored ADC counts: int16 [frames, channels], or [sweeps, frames, channels] when episodic."""
+        return self._raw
+
     @property
     def n_sweeps(self) -> int:
         return self._raw.shape[0] if self.mode == "episodic" else 1

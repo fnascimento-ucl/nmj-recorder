@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .abf import export_abf
 from .config import RigConfig
 from .hardware.base import AcquisitionDevice, DeviceError
 from .protocol import Protocol
@@ -50,6 +51,7 @@ class Engine:
         self.last_file: Path | None = None
         self.last_error: str | None = None
         self.frames = 0  # frames delivered in the current continuous run
+        self.channels = rig.active_channels()
         self.on_block = _noop  # (DataBlock)
         self.on_sweep = _noop  # (SweepData)
         self.on_state = _noop  # (state, info dict)
@@ -95,9 +97,13 @@ class Engine:
         self._launch("recording" if writer else "monitor", self._run_continuous, writer, dac_channels, wave)
 
     def start_protocol(self, protocol: Protocol, record_path: Path | str | None = None,
-                       meta: dict | None = None) -> None:
-        """Run a sweep protocol; recorded when ``record_path`` is given."""
-        chans = self._prepare()
+                       meta: dict | None = None, include_current: bool = False) -> None:
+        """Run a sweep protocol; recorded when ``record_path`` is given.
+
+        The current channel (role ``im``) is neither sampled nor stored unless
+        ``include_current`` is set: evoked sweeps are about the potential.
+        """
+        chans = self._prepare(skip_roles=() if include_current else ("im",))
         self._check_protocol(protocol)
         dac_channels, wave = protocol.build_dac(self.fs, self.rig.outputs)
         writer = None
@@ -122,13 +128,14 @@ class Engine:
         return t
 
     # ---- set-up ---------------------------------------------------------
-    def _prepare(self):
+    def _prepare(self, skip_roles: tuple[str, ...] = ()):
         if self.busy:
             raise DeviceError("An acquisition is already running.")
         problems = self.rig.validate()
         if problems:
             raise DeviceError("Rig settings: " + " ".join(problems))
-        chans = self.rig.active_channels()
+        chans = [c for c in self.rig.active_channels() if c.role not in skip_roles]
+        self.channels = chans  # the channels of this run, in the order of the data columns
         info = self.device.info
         for c in chans:
             if not 0 <= c.adc < info.n_adc:
@@ -197,6 +204,11 @@ class Engine:
         if writer is not None:
             self._drain_notes(writer)
             writer.close()
+            if self.rig.save_abf and (writer.frames_written or writer.sweeps_written):
+                try:
+                    info["abf"] = str(export_abf(writer.path))
+                except Exception as exc:  # the recording itself is safe in its own file
+                    info["abf_error"] = f"The ABF copy could not be written: {exc}"
         self.state = "idle"
         if self.last_error:
             self.on_error(self.last_error)

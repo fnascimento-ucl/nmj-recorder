@@ -11,7 +11,7 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import __version__
-from ..analysis import (OnlineDetector, OnlineResistance, measure_epps, measure_steps, normalize_amplitude,
+from ..analysis import (OnlineDetector, OnlineResistance, measure_epps, normalize_amplitude,
                         quantal_content_direct)
 from ..config import RigConfig
 from ..engine import DataBlock, Engine, SweepData
@@ -24,6 +24,7 @@ from .theme import dspin, ispin
 
 N_OLD_SWEEPS = 10
 CUSTOM = "Custom"
+TIME_LABEL = "Time from the start (s)"
 
 
 class Bridge(QtCore.QObject):
@@ -73,6 +74,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._ev_amp: list[float] = []
         self._ev_norm: list[float] = []
         self._mepp_norm: float | None = None  # mean MEPP at the standard potential, this fibre
+        self._mepp_source = ""  # where that mean came from: the recording's file name, or Monitor
+        self._run_source = ""
+        self._plot_chans: list[str] = []
         self._sweeps: list[np.ndarray] = []
         self._epp_amp: list[float] = []
         self._epp_vm: list[float] = []
@@ -167,27 +171,13 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("Fibre no.", self.sp_fibre)
         f.addRow("Comment", self.ed_comment)
         f.addRow("Data folder", row)
-        lay.addWidget(g)
-
-        g = QtWidgets.QGroupBox("Resistance")
-        v = QtWidgets.QVBoxLayout(g)
-        self.cb_rtest = QtWidgets.QCheckBox("Inject a test pulse (Monitor and Record)")
-        self.sp_r_amp = dspin(-20.0, 20.0, -1.0, 0.1, 2, " nA")
-        self.sp_r_width = dspin(5.0, 1000.0, 30.0, 5.0, 0, " ms")
-        self.sp_r_rate = dspin(0.2, 20.0, 2.0, 1.0, 1, " Hz")
-        self.sp_r_amp.setToolTip("Size of the current pulse. Negative = hyperpolarising.")
-        self.sp_r_width.setToolTip("Length of the pulse. It must outlast the settling time set in "
-                                   "Rig settings > Analysis.")
-        self.sp_r_rate.setToolTip("Pulses per second.")
-        row = QtWidgets.QHBoxLayout()
-        for w in (self.sp_r_amp, self.sp_r_width, self.sp_r_rate):
-            row.addWidget(w)
-        self.lbl_rtest = QtWidgets.QLabel()
-        self.lbl_rtest.setWordWrap(True)
-        self.lbl_rtest.setStyleSheet(f"color: {self.pal['chrome']['text2']};")
-        v.addWidget(self.cb_rtest)
-        v.addLayout(row)
-        v.addWidget(self.lbl_rtest)
+        self.cb_abf = QtWidgets.QCheckBox("Also save an ABF file (all channels in one file)")
+        self.cb_abf.setChecked(self.rig.save_abf)
+        self.cb_abf.setToolTip("Writes an Axon ABF copy next to every recording when it ends, for Clampfit and "
+                               "other programs.\nThe .h5 file stays the one this program reviews: it also holds "
+                               "the stimulus times, settings and analysis.")
+        self.cb_abf.toggled.connect(lambda on: setattr(self.rig, "save_abf", bool(on)))
+        f.addRow(self.cb_abf)
         lay.addWidget(g)
 
         g = QtWidgets.QGroupBox("Spontaneous activity (MEPPs)")
@@ -288,16 +278,18 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(self.trend, 1)
         return w
 
-    def _rebuild_plots(self) -> None:
-        """One stacked panel per enabled channel, sharing the time axis."""
+    def _rebuild_plots(self, chans: list | None = None) -> None:
+        """One stacked panel per channel of the run (every enabled channel unless told otherwise),
+        sharing the time axis."""
         self.glw.clear()
         self._plots, self._curves, self._old_curves = [], [], []
-        chans = self.rig.active_channels()
+        chans = self.rig.active_channels() if chans is None else list(chans)
+        self._plot_chans = [c.name for c in chans]
         for row, c in enumerate(chans):
             color = theme.series_color(self.pal, self.rig.channels.index(c))
             p = self.glw.addPlot(row=row, col=0, axisItems=theme.axes())
             theme.style_plot(p, self.pal, left=f"{c.name} ({c.units})",
-                             bottom="Time relative to now (s)" if row == len(chans) - 1 else "")
+                             bottom=TIME_LABEL if row == len(chans) - 1 else "")
             if row:
                 p.setXLink(self._plots[0])
             faint = theme.faint_color(self.pal, self.rig.channels.index(c))
@@ -348,30 +340,18 @@ class MainWindow(QtWidgets.QMainWindow):
         return out.name if out else None
 
     def _update_resistance_ui(self) -> None:
-        """Say what the resistance read-out can use on this rig; enable the test pulse if it is wired."""
-        cur, a = self.rig.current_output(), self.rig.analysis
-        self.sp_r_width.setMinimum(float(np.ceil(a.r_settle_ms + a.r_average_ms + 2.0)))
-        for w in (self.cb_rtest, self.sp_r_amp, self.sp_r_width, self.sp_r_rate):
-            w.setEnabled(cur is not None and self._im is not None)
-        if self._im is None:
-            self.cb_rtest.setChecked(False)
-            self.lbl_rtest.setText("Resistance needs the amplifier's current output recorded: in Rig settings "
-                                   "give one input channel the role im, in nA (and the potential in mV).")
-        elif cur is None:
-            self.cb_rtest.setChecked(False)
-            self.lbl_rtest.setText("The read-out follows every current step made on the amplifier. For a pulse "
-                                   "from this program, switch on the Current command output in Rig settings.")
-        else:
-            self.lbl_rtest.setText(f"Pulse on DAC {cur.dac} ({cur.units_per_volt:g} nA per volt). The read-out "
-                                   "also follows current steps made on the amplifier.")
+        """Say what the resistance read-out shows. The current is stepped on the amplifier itself."""
         if "r" in getattr(self, "readouts", {}):
             self.readouts["r"].setToolTip(
-                "Change in potential divided by change in current at each current step.\n"
+                "Change in potential divided by change in current at each current step made on the amplifier, "
+                "in Monitor and Record.\n"
                 "Electrode in the bath: electrode resistance. In a fibre with the bridge balanced: input "
-                "resistance.\nIn a fibre with the bridge not balanced: the sum of the two.")
+                "resistance.\nIn a fibre with the bridge not balanced: the sum of the two.\n"
+                "It needs the amplifier's current output on an input channel with the role im, in nA.")
 
     def _new_fibre(self) -> None:
         self._mepp_norm = None
+        self._mepp_source = ""
         self.readouts["qc"].setText("—")
         self.readouts["mepp_amp"].setText("—")
 
@@ -535,62 +515,29 @@ class MainWindow(QtWidgets.QMainWindow):
             return False
 
     def _continuous_outputs(self, nerve: bool) -> Protocol | None:
-        """One period of what the outputs do during gap-free acquisition: nerve stimuli and/or test pulses.
+        """One period of what the outputs do during gap-free acquisition: the nerve stimulus, if asked for.
 
-        The period repeats on the interface's clock. Test pulses are kept clear of the nerve stimulus and
-        of each other, so that the EPP is undisturbed and every current step can be measured.
+        The period repeats on the interface's clock. This program sends no current: that is stepped on the
+        amplifier, and the resistance read-out follows those steps.
         """
         nerve_out = self.rig.nerve_output() if nerve and self.cb_stim.isChecked() else None
-        cur = self.rig.current_output() if self.cb_rtest.isChecked() and self._im is not None else None
-        if nerve_out is None and cur is None:
-            return None
-        a = self.rig.analysis
-        amp, width, rate = self.sp_r_amp.value(), self.sp_r_width.value() * 1e-3, self.sp_r_rate.value()
-        rest = (a.r_settle_ms + a.r_average_ms + 3.0) * 1e-3  # needed between one current step and the next
-        if cur is not None:
-            limit = self.device.info.dac_range_v * cur.units_per_volt if self.device is not None else np.inf
-            if abs(amp) < a.r_min_step_na:
-                raise ValueError(f"The test pulse must be at least {a.r_min_step_na:g} nA to be measured.")
-            if abs(amp) > limit:
-                raise ValueError(f"DAC {cur.dac} can command at most {limit:g} nA "
-                                 f"({cur.units_per_volt:g} nA per volt).")
-            if 1.0 / rate < width + rest:
-                raise ValueError(f"A {width * 1e3:.0f} ms test pulse at {rate:g} Hz leaves less than the "
-                                 f"{rest * 1e3:.0f} ms of rest needed to measure it. Shorten it or lower the rate.")
         if nerve_out is None:
-            return Protocol("Resistance test", sweep_duration_s=1.0 / rate,
-                            trains=[PulseTrain(cur.name, start_s=0.002, width_s=width, amplitude=amp)])
+            return None
         period = 1.0 / self.sp_stim_rate.value()
         t_stim = min(0.05, period / 4)
         trains = [PulseTrain(nerve_out.name, start_s=t_stim, width_s=self.sp_width.value() * 1e-3)]
-        if cur is None:
-            return Protocol("Continuous stimulation", sweep_duration_s=period, trains=trains)
-        first = t_stim + 0.06  # after the EPP has decayed
-        room = period - first - width - rest
-        if room < 0:
-            raise ValueError("At this stimulus rate there is no room for a test pulse between two stimuli.")
-        trains.append(PulseTrain(cur.name, start_s=first, n_pulses=int(room * rate) + 1, rate_hz=rate,
-                                 width_s=width, amplitude=amp))
-        return Protocol("Continuous stimulation with resistance test", sweep_duration_s=period, trains=trains)
+        return Protocol("Continuous stimulation", sweep_duration_s=period, trains=trains)
 
     def _start_continuous(self, record: bool) -> None:
         if self.engine is None:
             return
-        try:
-            stim = self._continuous_outputs(nerve=record)
-        except ValueError as exc:
-            self._warn("Could not start", str(exc))
-            return
+        stim = self._continuous_outputs(nerve=record)
         path, meta = None, None
         if record:
             path = next_recording_path(self.ed_dir.text().strip() or self.rig.data_dir, self._prefix(), "MEPP")
             meta = self._meta()
         self._pending_stim = stim
-        cur = self.rig.current_output()
-        if self._start(self.engine.start_continuous, path, meta=meta, stim=stim) and stim is not None \
-                and cur is not None and any(t.output == cur.name for t in stim.trains):
-            self.log(f"Test pulse {self.sp_r_amp.value():+.2f} nA, {self.sp_r_width.value():.0f} ms, "
-                     f"{self.sp_r_rate.value():g} per second, on DAC {cur.dac}")
+        self._start(self.engine.start_continuous, path, meta=meta, stim=stim)
 
     def start_monitor(self) -> None:
         self._start_continuous(record=False)
@@ -645,7 +592,7 @@ class MainWindow(QtWidgets.QMainWindow):
         dlg = RigDialog(self.rig, self.device, self)
         if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             new = dlg.result_config()
-            new.device, new.data_dir = self.rig.device, self.rig.data_dir
+            new.device, new.data_dir, new.save_abf = self.rig.device, self.rig.data_dir, self.rig.save_abf
             self.rig = new
             if self.engine is not None:
                 self.engine.rig = new
@@ -670,7 +617,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if state == "idle":
             if info.get("file"):
                 size = f"{info['duration_s']:.1f} s" if "duration_s" in info else f"{info.get('sweeps', 0)} sweep{'' if info.get('sweeps', 0) == 1 else 's'}"
-                self.log(f"Saved {Path(info['file']).name} ({size})")
+                abf = f" and {Path(info['abf']).name}" if info.get("abf") else ""
+                self.log(f"Saved {Path(info['file']).name}{abf} ({size})")
+            if info.get("abf_error"):
+                self.log("ERROR: " + info["abf_error"])
+                self.statusBar().showMessage(info["abf_error"], 15000)
             if previous == "protocol" and info.get("sweeps", 0) < info.get("requested", 0):
                 self.log(f"Protocol stopped after {info.get('sweeps', 0)} of {info['requested']} sweeps.")
 
@@ -681,7 +632,15 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.critical(self, "Acquisition stopped", message)
 
     # ----------------------------------------------------- continuous mode
+    def _show_channels(self) -> None:
+        """Plot the channels of the run that is starting: a protocol leaves the current channel out."""
+        chans = self.engine.channels
+        if [c.name for c in chans] != self._plot_chans:
+            self._rebuild_plots(chans)
+
     def _begin_continuous(self, info: dict, stim: Protocol | None) -> None:
+        self._show_channels()
+        self._run_source = Path(info["file"]).name if info.get("file") else "Monitor, not saved"
         fs = info["fs"]
         n = max(100, int(self.sp_window.value() * fs))
         self._ring = np.zeros((n, len(self._curves)), dtype=np.float32)
@@ -701,9 +660,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.readouts["r"].setText("—" if self._rmeter else "no current channel")
         self._clear_sweep_items()
         for p in self._plots:
-            p.setXRange(-self.sp_window.value(), 0.0, padding=0)
+            p.setXRange(0.0, self.sp_window.value(), padding=0)
             p.enableAutoRange(axis="y")
-        self._plots[-1].getAxis("bottom").setLabel("Time relative to now (s)", color=self.pal["text"])
+        self._plots[-1].getAxis("bottom").setLabel(TIME_LABEL, color=self.pal["text"])
         theme.style_plot(self.trend.getPlotItem(), self.pal, left="MEPP amplitude (mV)", bottom="Time (s)")
         theme.integer_x(self.trend.getPlotItem(), False)
         self.trend_curve.setData([], [])
@@ -761,8 +720,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._ev_peak.extend(ev.baseline + ev.amplitude)
         self._ev_amp.extend(ev.amplitude)
         self._ev_norm.extend(norm)
-        if self._ev_norm:
-            self._mepp_norm = float(np.mean(self._ev_norm))
+        usable = [v for v in self._ev_norm if np.isfinite(v)]  # not those recorded too close to 0 mV
+        if usable:
+            self._mepp_norm = float(np.mean(usable))
+            self._mepp_source = f"{len(usable)} MEPPs of {self._run_source}"
         self.trend_curve.setData(self._ev_t, self._ev_amp)
 
     def _ordered(self) -> np.ndarray:
@@ -775,14 +736,18 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._dirty = False
         data = self._ordered()
-        x = (np.arange(len(data)) - len(data)) / self.engine.fs
+        fs = self.engine.fs
+        # time runs on from 0 at the start of the run; the window follows the newest data
+        x = self._t_now + (np.arange(len(data)) - len(data)) / fs
         for i, curve in enumerate(self._curves):
             curve.setData(x, data[:, i])
-        window = len(self._ring) / self.engine.fs
+        window = len(self._ring) / fs
+        left = max(0.0, self._t_now - window)
+        self._plots[0].setXRange(left, left + window, padding=0)  # the other panels are linked to this one
         t = np.asarray(self._ev_t[-400:])
         y = np.asarray(self._ev_peak[-400:])
         visible = t > self._t_now - window
-        self._markers.setData(x=t[visible] - self._t_now, y=y[visible] + 0.15)
+        self._markers.setData(x=t[visible], y=y[visible] + 0.15)
 
     def _update_stats(self) -> None:
         if self.engine is None or self._mode == "idle":
@@ -811,8 +776,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.readouts["mepp"].setText(f"{n}{rate}")
             if n:
                 a = self.rig.analysis
-                self.readouts["mepp_amp"].setText(
-                    f"{np.mean(self._ev_amp):.2f} mV  ({self._mepp_norm:.2f} at {a.standard_rmp_mv:g} mV)")
+                if any(np.isfinite(v) for v in self._ev_norm):
+                    scaled = f"{self._mepp_norm:.2f} at {a.standard_rmp_mv:g} mV"
+                else:
+                    scaled = f"Vm too close to {a.reversal_mv:g} mV to scale"
+                self.readouts["mepp_amp"].setText(f"{np.mean(self._ev_amp):.2f} mV  ({scaled})")
 
     # ------------------------------------------------------- protocol mode
     def _clear_sweep_items(self) -> None:
@@ -825,6 +793,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._markers.setData(x=[], y=[])
 
     def _begin_protocol(self) -> None:
+        self._show_channels()
         self._sweeps, self._epp_amp, self._epp_vm = [], [], []
         self._clear_sweep_items()
         for curve in self._curves:
@@ -846,7 +815,8 @@ class MainWindow(QtWidgets.QMainWindow):
         theme.integer_x(self.trend.getPlotItem(), True)
         self.trend_curve.setData([], [])
         self.readouts["epp"].setText("—")
-        self.readouts["r"].setText("—")
+        self.readouts["qc"].setText("—")
+        self.readouts["r"].setText("—")  # the current channel is not part of a protocol run
 
     def _on_sweep(self, sw: SweepData) -> None:
         if self._mode != "protocol":
@@ -864,13 +834,6 @@ class MainWindow(QtWidgets.QMainWindow):
                     old.setData([], [])
         self._sweeps = self._sweeps[-(N_OLD_SWEEPS + 1):]
         self.lbl_status.setText(f"{self._status_base}   sweep {sw.index + 1} of {sw.n_total}")
-        if self._im is not None:  # current steps made on the amplifier during the sweep
-            kv, ki = self._r_units
-            steps = measure_steps(sw.data[:, self._vm] * kv, sw.data[:, self._im] * ki, fs, step_params(self.rig))
-            steps = steps.clear_of([(t - 0.001, t + 0.05) for t in sw.stim_s], step_params(self.rig))
-            if len(steps):
-                self.readouts["r"].setText(f"{fmt_resistance(float(np.median(steps.r_mohm)))}  "
-                                           f"({steps.di_na[-1]:+.2f} nA step)")
         if len(sw.stim_s) == 0:
             return
         tab = measure_epps(sw.data[:, self._vm].astype(float), fs, sw.stim_s, epp_params(self.rig), sweep=sw.index)
@@ -888,13 +851,21 @@ class MainWindow(QtWidgets.QMainWindow):
             self.trend_curve.setData(np.arange(1, len(tab) + 1), tab.amplitude)
         else:
             self.trend_curve.setData(np.arange(1, len(self._epp_amp) + 1), self._epp_amp)
-        if self._mepp_norm:
-            a = self.rig.analysis
-            qc = quantal_content_direct(np.array(self._epp_amp), np.array(self._epp_vm), self._mepp_norm,
-                                        a.standard_rmp_mv, a.reversal_mv, a.nls_factor)
+        a = self.rig.analysis
+        if not self._mepp_norm:
+            self.readouts["qc"].setText("—  (no MEPPs yet: Record first)")
+            return
+        qc = quantal_content_direct(np.array(self._epp_amp), np.array(self._epp_vm), self._mepp_norm,
+                                    a.standard_rmp_mv, a.reversal_mv, a.nls_factor)
+        if qc["n"] == 0:  # every EPP was recorded too close to the reversal potential to be scaled
+            self.readouts["qc"].setText(f"—  (Vm too close to {a.reversal_mv:g} mV)")
+        else:
             self.readouts["qc"].setText(f"{fmt(qc['quantal_content'], 1)}  (n = {qc['n']} "
-                                        f"EPP{'' if qc['n'] == 1 else 's'}, "
-                                        f"MEPP {self._mepp_norm:.2f} mV)")
+                                        f"EPP{'' if qc['n'] == 1 else 's'}, MEPP {self._mepp_norm:.2f} mV)")
+        self.readouts["qc"].setToolTip(
+            f"Mean EPP, corrected for non-linear summation and scaled to {a.standard_rmp_mv:g} mV, divided by the "
+            f"mean MEPP at {a.standard_rmp_mv:g} mV.\nThe MEPP size is not taken from these sweeps: it is the mean "
+            f"of the {self._mepp_source}.")
 
     # ============================================================== close
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:

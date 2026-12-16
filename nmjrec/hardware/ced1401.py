@@ -177,7 +177,8 @@ class Use1401:
         h = self.lib.U14Open1401(unit)
         if h < 0:
             raise DeviceError(f"Could not open the CED 1401: {self.error_string(h)} (code {h}). Check that it is "
-                              "switched on, connected by USB, and not in use by Spike2, Signal or WinWCP.")
+                              "switched on, connected by USB, and not in use by Spike2, Signal, WinWCP or another "
+                              "NMJ Recorder window (the 1401 gives the same message when it is in use).")
         return h
 
     def close(self, h: int) -> None:

@@ -254,18 +254,37 @@ def average_event(x: np.ndarray, fs: float, onset_s: np.ndarray, pre_ms: float =
     return t, (acc / used if used else acc), used
 
 
+MIN_DRIVING_FORCE_MV = 10.0
+
+
+def driving_force_scale(vm, standard: float = -75.0, reversal: float = 0.0,
+                        min_drive: float = MIN_DRIVING_FORCE_MV) -> np.ndarray:
+    """Factor that scales an amplitude recorded at ``vm`` to the standard potential.
+
+    NaN where the membrane potential is within ``min_drive`` of the reversal
+    potential, or on the other side of it: there the ratio of driving forces
+    is huge or negative, and so would be every number derived from it (an
+    electrode in the bath or in a model cell sits near 0 mV).
+    """
+    drive = np.asarray(vm, dtype=float) - reversal
+    ref = standard - reversal
+    ok = drive * np.sign(ref) >= min_drive
+    return np.where(ok, ref / np.where(ok, drive, 1.0), np.nan)
+
+
 def summarize_events(ev: Events, standard_rmp: float = -75.0, reversal: float = 0.0) -> dict:
     """Summary statistics; amplitudes are also normalised to the standard potential."""
     if len(ev) == 0:
         return dict(n=0, frequency_hz=0.0 if ev.analysed_s > 0 else float("nan"), analysed_s=ev.analysed_s)
-    drive = ev.baseline - reversal
-    norm = ev.amplitude * (standard_rmp - reversal) / drive
+    norm = ev.amplitude * driving_force_scale(ev.baseline, standard_rmp, reversal)
+    norm = norm[np.isfinite(norm)]
     sd = float(np.std(ev.amplitude, ddof=1)) if len(ev) > 1 else float("nan")
     return dict(
         n=len(ev), analysed_s=ev.analysed_s, frequency_hz=ev.frequency_hz,
         amp_mean=float(ev.amplitude.mean()), amp_sd=sd, amp_median=float(np.median(ev.amplitude)),
         amp_cv=sd / float(ev.amplitude.mean()),
-        amp_norm_mean=float(norm.mean()), amp_norm_sd=float(np.std(norm, ddof=1)) if len(ev) > 1 else float("nan"),
+        amp_norm_mean=float(norm.mean()) if len(norm) else float("nan"),
+        amp_norm_sd=float(np.std(norm, ddof=1)) if len(norm) > 1 else float("nan"),
         rise_ms_mean=float(np.nanmean(ev.rise_ms)), decay_ms_mean=float(np.nanmean(ev.decay_ms)),
         halfwidth_ms_mean=float(np.nanmean(ev.halfwidth_ms)), rmp_mean=float(ev.baseline.mean()),
     )

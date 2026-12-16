@@ -257,7 +257,7 @@ class RigDialog(QtWidgets.QDialog):
         return RigConfig(device=self.rig.device, sample_rate_hz=self.sp_rate.value() * 1e3,
                          adc_range_v=self.rig.adc_range_v, dac_range_v=self.rig.dac_range_v,
                          dac_latency_s=self.sp_latency.value() * 1e-6, data_dir=self.rig.data_dir,
-                         channels=channels, outputs=outputs, analysis=analysis, ced=ced)
+                         save_abf=self.rig.save_abf, channels=channels, outputs=outputs, analysis=analysis, ced=ced)
 
     def _accept(self) -> None:
         try:

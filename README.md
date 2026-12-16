@@ -51,9 +51,10 @@ files. The USB driver for the 1401 is already installed here.
 | Axoclamp-2B **10 Vm** output | 1401 **ADC 0** | Membrane potential, 10 mV per mV |
 | Axoclamp-2B **Im** output | 1401 **ADC 1** | Current, 100 mV per nA with the ×0.1 headstage |
 | 1401 **DAC 0** | Digitimer **trigger input** | A 5 V, 0.5 ms pulse per stimulus. Intensity and pulse width stay on the stimulator |
-| 1401 **DAC 1** (optional) | Axoclamp-2B **EXT. ME1 COMMAND** (rear panel) | Current test pulse for the resistance read-out: 1 nA per volt with the ×0.1 headstage. See *Checking resistance* |
 
-Any other inputs and outputs can be used; set them in **Rig settings**. To record more signals
+Current is injected from the amplifier itself (step command or DC current knob); this program
+sends none. Any other inputs and outputs can be used; set them in **Rig settings** (on this rig
+the two inputs are the other way round: Im on ADC 0 and 10 Vm on ADC 1). To record more signals
 (for example Aurora force and length) add channels there with the role `aux`.
 
 ### 3. Check the 1401
@@ -103,14 +104,25 @@ inputs respond to a falling edge by default; **Rig settings > CED 1401** switche
 
 1. Fill in preparation, muscle and fibre number. They become the file name, e.g.
    `Documents\NMJ_Data\2026-12-15\m12_f03_MEPP_001.h5`. Files are numbered and never overwritten.
+   With *Also save an ABF file* ticked, `m12_f03_MEPP_001.abf` is written next to it when the
+   recording ends (see *The files*).
 2. **Monitor** while impaling. Resting potential and noise are shown continuously, and the
-   resistance whenever current is stepped (see *Checking resistance*).
+   resistance whenever current is stepped (see *Checking resistance*). The time axis starts at 0
+   when the run starts and counts on; the window follows the newest data.
 3. **Record** for a minute or two of MEPPs. Markers show each detected MEPP; frequency, mean
    amplitude and the amplitude at −75 mV update as you go. *Stimulate the nerve while recording*
    adds stimuli at a steady rate to the same gap-free file if you want both in one record.
 4. Choose a preset (single EPP, paired pulse, 50 or 100 Hz train) or set the timing yourself,
-   then **Run protocol**. Each sweep is drawn over the previous ones; the EPP amplitude, and the
-   quantal content from this fibre's MEPPs, are shown as the sweeps arrive.
+   then **Run protocol**. Each sweep is drawn over the previous ones; the EPP amplitude and the
+   quantal content are shown as the sweeps arrive. A protocol shows and stores the potential
+   only: the current channel is left out (it comes back in Monitor and Record).
+
+   The on-line quantal content divides the EPPs of these sweeps by a MEPP size that is **not**
+   taken from the sweeps: it is the mean MEPP of the last Monitor or Record run on this fibre in
+   which MEPPs were detected (hover over the read-out to see which, and how many). Without one
+   it shows a dash. It also shows a dash while the potential is within 10 mV of the reversal
+   potential (electrode in the bath, model cell): there the scaling to −75 mV has no meaning,
+   and used to produce huge or negative values.
 5. **Note** stores a time-stamped remark in a running recording. Changing the fibre number
    clears the MEPP size used for the on-line quantal content.
 6. **Review** opens any file. Adjust the settings, press Analyse, then save the results into
@@ -124,18 +136,12 @@ Review, where you can see every detected event and change the settings.
 
 The **Resistance** read-out is the change in potential divided by the change in current at
 every current step, taken from the two recorded channels (10 Vm and Im). It therefore shows
-the resistance however the current is injected, and updates with every step:
+the resistance of whatever the current passes through, and updates with every step.
 
-- **Current from the amplifier.** Nothing to set up. Any step counts: the STEP COMMAND
-  switched on and off (or gated by a pulse on STEP ACTIVATE), or the DC current command
-  switched in and out. Turning a knob slowly is not a step and gives no reading.
-- **A test pulse from this program**, for a reading that refreshes by itself. Connect a spare
-  DAC (DAC 1 by default) to EXT. ME1 COMMAND, switch on the *Current command* output in
-  **Rig settings**, then tick *Inject a test pulse* and choose its size, length and rate. The
-  Axoclamp-2B takes 10 × H nA per volt, which is 1 nA/V with the ×0.1 headstage; the read-out
-  shows the size of the step actually measured on Im, so a wrong scaling is visible at once.
-  The pulse runs in Monitor and in Record. With nerve stimulation in the same recording the
-  pulses are placed between the stimuli, clear of the EPP.
+Nothing is set up in the program and it injects no current itself. Any step made on the
+amplifier counts: the STEP COMMAND switched on and off (or gated by a pulse on STEP ACTIVATE),
+or the DC current command switched in and out. Turning a knob slowly is not a step and gives no
+reading. The read-out works in Monitor and Record; a protocol run does not sample the current.
 
 What the number is depends on the amplifier, not on this program:
 
@@ -149,24 +155,15 @@ The value shown is the median of the latest steps (up to 8, none older than 3 s)
 blank 3 s after the last step rather than leaving an old number standing. By default a step
 must be at least 0.05 nA, and the potential is averaged over 5 ms starting 10 ms after the
 step; these are in **Rig settings > Analysis**. The wait should be several membrane time
-constants, and a test pulse must outlast it. Steps too close together to be measured, and
+constants, and a current pulse must outlast it. Steps too close together to be measured, and
 steps that coincide with an EPP, are not used.
 
-Things to know before leaving a cable on EXT. ME1 COMMAND:
-
-- That input is always live, whatever the DESTINATION switch says, and the manual warns that
-  any voltage on it other than zero drives a standing current through the electrode. The DAC
-  rests at 0 V; check that Im reads zero with the cable connected and the pulse off.
-- Balance the bridge before recording MEPPs with the pulse on. While a pulse lasts, an
-  unbalanced bridge adds the electrode's voltage drop to the recorded potential.
-- MEPPs are not searched for during a pulse, nor for 12 ms after any current step, and that
-  time is taken out of the time searched, so the MEPP frequency stays right. The price is
-  fewer MEPPs per minute: at the default 2 pulses per second about 12 % of the record
-  is set aside.
+MEPPs are not searched for during a current pulse, nor for 12 ms after any current step, and
+that time is taken out of the time searched, so the MEPP frequency stays right.
 
 **Review** gives the resistance of a whole recording (median and quartiles over all its
 steps) and stores the individual steps with the other results. In the simulated rig the
-electrode is 15 MΩ and the fibre 0.6 MΩ; switch on the *Current command* output to try it.
+electrode is 15 MΩ and the fibre 0.6 MΩ.
 
 ## How things are measured
 
@@ -224,6 +221,21 @@ to physical units, the sample rate actually produced by the 1401's clock, the st
 waveform and times, the full rig settings and protocol, your notes, and any analysis you saved.
 The layout is described at the top of `nmjrec/storage.py`.
 
+**ABF.** With *Also save an ABF file* ticked (Experiment panel; on by default), every recording
+also gets an Axon ABF 1.83 file of the same name when it ends, with all its channels in the one
+file: gap-free recordings as gap-free ABF with time running from 0 at the start of the
+recording, protocols as episodic ABF with one episode per sweep. The samples are the same
+16-bit values as in the HDF5 file, with the scaling in the header, and your notes become tags.
+The HDF5 file stays the one that Review opens, because ABF has no place for the stimulus
+times, the rig settings or the analysis. To make the ABF of an older recording:
+
+```
+.venv\Scripts\python -m nmjrec.abf path\to\recording.h5
+```
+
+The ABF files are checked in the tests against two independent readers (pyabf and Neo). They
+have not yet been opened in Clampfit itself.
+
 MATLAB (`matlab/nmjrec_load.m`):
 
 ```matlab
@@ -249,8 +261,8 @@ with Recording("m12_f03_EPP_001.h5") as rec:
 
 - Voltage clamp protocols (two-electrode clamp of endplate currents). The current channel is
   recorded, but there is no command-potential output or leak subtraction.
-- Bridge balance and capacitance neutralisation. They are set on the amplifier; the test pulse
-  and the resistance read-out are there to help you set and check them.
+- Bridge balance and capacitance neutralisation. They are set on the amplifier; the resistance
+  read-out is there to help you set and check them.
 - Control of the Aurora lever, the Sutter manipulator or the temperature controller.
 - The original 1401 and 1401plus. Micro1401 and Power1401 models of any generation should work.
 
@@ -268,6 +280,7 @@ python -m venv .venv
 ```
 
 Then CED's 1401 installer as in step 1 above. To run the tests: `.venv\Scripts\python -m pytest`.
+The ABF tests also need `pyabf` and `neo` (`pip install pyabf neo`); without them they are skipped.
 
 ## References
 

@@ -5,3 +5,4 @@ h5py==3.16.0
 PySide6==6.12.1
 pyqtgraph==0.14.0
 pytest==9.2.0
+# Optional, used only by the tests to read the ABF files back: pip install pyabf neo

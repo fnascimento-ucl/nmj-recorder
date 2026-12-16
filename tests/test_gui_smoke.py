@@ -211,7 +211,7 @@ def _resistance_mohm(win):
 
 
 def test_live_resistance_readout(app, tmp_path):
-    """The read-out follows current made on the amplifier, and current this program injects."""
+    """The read-out follows current steps made on the amplifier; this program injects none."""
     rig = default_rig()
     rig.data_dir = str(tmp_path / "data")
     win = MainWindow(rig, tmp_path / "rig_config.json", theme.apply(app), autoconnect=False)
@@ -223,8 +223,7 @@ def test_live_resistance_readout(app, tmp_path):
     p.mepp_rate_hz, p.electrode_mohm, p.input_mohm = 3.0, 15.0, 0.6
 
     # as delivered, no output of this program is wired to the amplifier's current command
-    assert rig.current_output() is None and not win.cb_rtest.isEnabled()
-    assert "Rig settings" in win.lbl_rtest.text()
+    assert rig.current_output() is None and not hasattr(win, "cb_rtest")  # no test-pulse controls any more
 
     # no current, no resistance
     win.start_monitor()
@@ -248,76 +247,10 @@ def test_live_resistance_readout(app, tmp_path):
     win.stop()
     wait_idle(app, win)
 
-    # the program's own test pulse, once its output is switched on in the rig settings
-    p.bridge_balance = 0.0
-    next(o for o in rig.outputs if o.name == "Current command").enabled = True
-    win.device.apply_rig(rig)
-    win._rebuild_plots()
-    assert win.cb_rtest.isEnabled() and "DAC 1" in win.lbl_rtest.text()
-    win.cb_rtest.setChecked(True)
-    win.sp_r_amp.setValue(-1.0)
-    win.sp_r_rate.setValue(5.0)
-    win.start_monitor()
-    pump(app, 3.0)
-    assert _resistance_mohm(win) == pytest.approx(15.6, rel=0.03) and "1.00 nA step" in win.readouts["r"].text()
-    shot(win, "08_resistance_test_pulse")
-    win.stop()
-    wait_idle(app, win)
-
-    # recorded together with nerve stimulation: MEPPs are still counted, pulses and EPPs are not
-    win.cb_stim.setChecked(True)
-    win.sp_stim_rate.setValue(1.0)
-    win.start_record()
-    pump(app, 9.0)
-    live_r = _resistance_mohm(win)
-    n_live = len(win._ev_amp)
-    win.stop()
-    wait_idle(app, win)
-    assert live_r == pytest.approx(15.6, rel=0.03)
-    assert 5 <= n_live <= 45 and max(win._ev_amp) < 3.0  # 3 per second expected; no EPP, no 15 mV pulse edge
-    path = win.engine.last_file
-    with Recording(path) as rec:
-        assert rec.stim_outputs == ["Nerve stim", "Current command"] and rec.current_output == "Current command"
-        nerve, pulses = rec.stim_times(), rec.stim_times("Current command")
-        assert 8 <= len(nerve) <= 10 and len(pulses) == 5 * len(nerve)  # five fit between two stimuli
-
-    # a pulse the settings cannot measure is refused with the reason, not silently mis-measured
-    win.sp_r_rate.setValue(20.0)
-    win.sp_r_width.setValue(40.0)
-    win.cb_stim.setChecked(False)
-    warned = []
-    win._warn = lambda title, text: warned.append(text)
-    win.start_monitor()
-    assert win._mode == "idle" and warned and "rest needed to measure it" in warned[0]
-    win.sp_r_rate.setValue(5.0)
-    win.sp_r_width.setValue(30.0)
-
-    # review of that recording: resistance from the file, and the same exclusions as online
-    review = ReviewWindow(rig, win.pal, path)
-    review.show()
-    assert review.r_summary["n"] >= 60 and review.r_summary["r_median_mohm"] == pytest.approx(15.6, rel=0.02)
-    assert "Resistance: 15." in review.info.text()
-    review.analyse()
-    assert "Resistance: 15." in review.summary_box.toPlainText()
-    s = review.summary
-    assert s["r_steps"] == review.r_summary["n"] and abs(s["n"] - n_live) <= 4
-    assert s["amp_mean"] < 1.5 and s["epp_n"] == len(nerve)
-    # one second holds 5 pulses of 30 ms + 14 ms and one stimulus of 51 ms that are not searched,
-    # each with the 15 ms before it in which the detection template would reach into it
-    assert s["analysed_s"] == pytest.approx(rec_duration(path) * (1 - 5 * 0.059 - 0.066), rel=0.03)
-    pump(app, 0.5)
-    shot(review, "09_review_with_resistance")
-    review.save_results()
-    review.close()
-    with Recording(path) as rec:
-        cols, attrs = rec.load_table("resistance")
-        assert len(cols["r_mohm"]) == attrs["n"] >= 60 and set(cols) == {"time_s", "di_na", "dv_mv", "r_mohm"}
-        assert rec.load_table("mepp")[1]["r_median_mohm"] == pytest.approx(15.6, rel=0.02)
-
     # a current channel in units that are not a current cannot give megohms: the read-out says so
     rig.channels[1].units = "V"
     win._rebuild_plots()
-    assert win._im is None and not win.cb_rtest.isEnabled() and "in nA" in win.lbl_rtest.text()
+    assert win._im is None and "in nA" in win.readouts["r"].toolTip()
     win.start_monitor()
     pump(app, 1.0)
     assert win.readouts["r"].text() == "no current channel"
@@ -326,34 +259,125 @@ def test_live_resistance_readout(app, tmp_path):
     win.close()
 
 
-def rec_duration(path):
-    with Recording(path) as rec:
-        return rec.duration_s
+def test_time_runs_on_from_the_start_of_the_run(app, tmp_path):
+    """The time axis starts at 0 when the run starts and keeps counting; the window follows the newest data."""
+    rig = default_rig()
+    rig.data_dir = str(tmp_path / "data")
+    win = MainWindow(rig, tmp_path / "rig_config.json", theme.apply(app), autoconnect=False)
+    win.ed_dir.setText(rig.data_dir)
+    win.sp_window.setValue(1.0)
+    win.show()
+    win.connect_device()
+    win.device.params.mepp_rate_hz = 8.0
+    assert "from the start" in win._plots[-1].getAxis("bottom").labelText
+    win.start_record()
+    pump(app, 0.4)
+    (x0, x1), _ = win._plots[0].viewRange()
+    assert x0 == pytest.approx(0.0, abs=1e-6) and x1 == pytest.approx(1.0, abs=1e-6)  # not yet a full window
+    assert win._curves[0].xData[0] == pytest.approx(0.0, abs=1e-3)
+    pump(app, 2.6)
+    win._redraw()
+    (x0, x1), _ = win._plots[0].viewRange()
+    x = win._curves[0].xData
+    assert x1 > 2.0 and x1 - x0 == pytest.approx(1.0, abs=1e-6) and x1 == pytest.approx(win._t_now, abs=0.2)
+    assert x[-1] == pytest.approx(win._t_now, abs=0.05) and x[-1] - x[0] == pytest.approx(1.0, abs=0.01)
+    assert all(x0 <= t <= x1 for t in win._markers.getData()[0])  # MEPP markers sit at their own times
+    for p in win._plots[1:]:
+        assert p.viewRange()[0] == pytest.approx([x0, x1], abs=1e-6)
+    shot(win, "10_time_from_start")
+    win.stop()
+    wait_idle(app, win)
+    # a new run starts again from 0
+    win.start_monitor()
+    pump(app, 0.3)
+    assert win._plots[0].viewRange()[0][0] == pytest.approx(0.0, abs=1e-6)
+    win.stop()
+    wait_idle(app, win)
+    win.close()
 
 
-def test_resistance_during_a_protocol(app, tmp_path):
-    """Current steps made on the amplifier during triggered sweeps are measured too."""
+def test_a_protocol_shows_and_saves_the_potential_only(app, tmp_path):
+    """Run protocol leaves the current channel out; Monitor and Record bring it back."""
+    pyabf = pytest.importorskip("pyabf")
     rig = default_rig()
     rig.data_dir = str(tmp_path / "data")
     win = MainWindow(rig, tmp_path / "rig_config.json", theme.apply(app), autoconnect=False)
     win.ed_dir.setText(rig.data_dir)
     win.show()
     win.connect_device()
-    win.device.manual_pulse = (0.4, 0.2, 0.04)  # in each 200 ms sweep: on at 50 ms, off at 90 ms
+    assert len(win._plots) == 2 and win.cb_abf.isChecked()
     win.sp_dur.setValue(200.0)
-    win.sp_first.setValue(10.0)  # the stimulus, so the EPP is still under way when the current comes on
     win.sp_nsweeps.setValue(3)
     win.sp_interval.setValue(0.3)
-    win.cb_save.setChecked(True)
     win.run_protocol()
     pump(app, 1.0)
     wait_idle(app, win)
-    assert _resistance_mohm(win) == pytest.approx(15.6, rel=0.03) and "-0.40 nA step" in win.readouts["r"].text()
-    review = ReviewWindow(rig, win.pal, win.engine.last_file)
-    # one step per sweep: the one at 50 ms falls within the 50 ms after the stimulus and is not used
-    assert review.r_summary["n"] == 3 and list(review.r_columns["sweep"]) == [0, 1, 2]
-    assert review.r_columns["time_s"] == pytest.approx([0.09] * 3, abs=0.0005)
-    assert len(review.steps.edges_s) == 6 and review.r_summary["r_median_mohm"] == pytest.approx(15.6, rel=0.03)
-    assert set(review.r_columns) == {"sweep", "time_s", "di_na", "dv_mv", "r_mohm"}
+    assert len(win._plots) == 1 and win._plot_chans == ["Vm"] and win._im is None
+    assert win.readouts["r"].text() == "—" and len(win._epp_amp) == 3
+    shot(win, "11_protocol_potential_only")
+    path = win.engine.last_file
+    with Recording(path) as rec:
+        assert [c["name"] for c in rec.channels] == ["Vm"] and rec.n_sweeps == 3
+    abf = pyabf.ABF(str(path.with_suffix(".abf")))
+    assert abf.channelCount == 1 and abf.sweepCount == 3
+    assert any("EPP_001.h5 and" in line and "EPP_001.abf" in line for line in win.log_box.toPlainText().splitlines())
+    review = ReviewWindow(rig, win.pal, path)  # a file without a current channel opens and analyses
+    review.show()
+    review.analyse()
+    assert review.summary["n_sweeps"] == 3 and not review.r_summary.get("n")
     review.close()
+
+    win.cb_abf.setChecked(False)
+    win.start_record()
+    pump(app, 1.0)
+    assert len(win._plots) == 2 and win._plot_chans == ["Vm", "Im"] and win._im == 1
+    win.stop()
+    wait_idle(app, win)
+    assert win.engine.last_file.exists() and not win.engine.last_file.with_suffix(".abf").exists()
+    win.close()
+    from nmjrec.config import RigConfig
+    assert RigConfig.load(tmp_path / "rig_config.json").save_abf is False  # the choice is remembered
+
+
+def test_quantal_content_is_not_shown_when_it_cannot_be_right(app, tmp_path):
+    """Near 0 mV (electrode in the bath, model cell) the driving-force scaling is meaningless: its sign
+    followed the noise and the quantal content came out negative. It now says why there is no number."""
+    rig = default_rig()
+    rig.data_dir = str(tmp_path / "data")
+    win = MainWindow(rig, tmp_path / "rig_config.json", theme.apply(app), autoconnect=False)
+    win.ed_dir.setText(rig.data_dir)
+    win.show()
+    win.connect_device()
+    win.sp_nsweeps.setValue(2)
+    win.sp_interval.setValue(0.3)
+
+    # no MEPPs measured for this fibre: nothing to divide by
+    win.run_protocol()
+    pump(app, 0.5)
+    wait_idle(app, win)
+    assert win.readouts["qc"].text().startswith("—") and "Record first" in win.readouts["qc"].text()
+
+    # MEPPs from a recording: a number, and the read-out says which MEPPs it used
+    win.device.params.mepp_rate_hz = 6.0
+    win.start_record()
+    pump(app, 4.0)
+    win.stop()
+    wait_idle(app, win)
+    mepp_file = win.engine.last_file.name
+    win.run_protocol()
+    pump(app, 0.5)
+    wait_idle(app, win)
+    assert 20 < float(win.readouts["qc"].text().split()[0]) < 70
+    tip = win.readouts["qc"].toolTip()
+    assert "not taken from these sweeps" in tip and mepp_file in tip
+
+    # the same EPPs with the potential at +0.3 mV, as on the bench
+    win._epp_vm = [0.3] * len(win._epp_vm)
+    win._mode = "protocol"
+    from nmjrec.engine import SweepData
+    import numpy as np
+    sw = SweepData(0, 1, 0.0, np.full((4000, 1), 0.3, dtype=np.float32), np.array([0.05]))
+    win._on_sweep(sw)
+    win._mode = "idle"
+    assert win.readouts["qc"].text().startswith("—") and "too close to 0 mV" in win.readouts["qc"].text()
     win.close()

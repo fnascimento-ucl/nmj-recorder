@@ -100,6 +100,7 @@ class RigConfig:
     dac_range_v: float = 5.0
     dac_latency_s: float = 0.0  # measured DAC-to-ADC delay (loop-back test)
     data_dir: str = str(Path.home() / "Documents" / "NMJ_Data")
+    save_abf: bool = True  # write an Axon ABF copy (all channels in one file) next to every recording
     channels: list[ChannelConfig] = field(default_factory=list)
     outputs: list[OutputConfig] = field(default_factory=list)
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)

@@ -130,6 +130,23 @@ def test_quantal_content_direct_method():
     assert naive < 0.8 * true_m
 
 
+def test_no_driving_force_scaling_near_or_beyond_the_reversal_potential():
+    """At -75 mV nothing changes; within 10 mV of 0 mV, or positive, there is no number rather than a
+    huge or negative one (that is where a negative quantal content came from)."""
+    vm = np.array([-75.0, -60.0, -10.0, -9.0, -0.4, 0.0, 0.3, 40.0])
+    out = normalize_amplitude(np.full(len(vm), 1.0), vm, -75.0, 0.0)
+    assert out[:3] == pytest.approx([1.0, 1.25, 7.5])
+    assert np.all(np.isnan(out[3:]))
+    assert float(normalize_amplitude(2.0, -50.0)) == pytest.approx(3.0)
+    # quantal content: sweeps near 0 mV are left out, never counted with the wrong sign
+    qc = quantal_content_direct([20.0, 20.0, 20.0], [-70.0, 0.3, -0.2], 1.0)
+    assert qc["n"] == 1 and qc["quantal_content"] > 0
+    none = quantal_content_direct([20.0, 20.0], [0.3, -0.2], 1.0)
+    assert none["n"] == 0 and np.isnan(none["quantal_content"])
+    for bad_mepp in (0.0, -0.8, float("nan")):  # a MEPP size that cannot be a MEPP size
+        assert np.isnan(quantal_content_direct([20.0], [-70.0], bad_mepp)["quantal_content"])
+
+
 def test_train_depression_is_measured_per_pulse():
     params = NMJParams(mepp_rate_hz=0.0, release_fraction=0.1)
     model, stim, sweeps = _sweeps(params, 1, seed=7, n_pulses=20, rate=50.0, dur_s=0.6)
